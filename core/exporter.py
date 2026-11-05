@@ -25,6 +25,31 @@ def export_job(job, out_dir: str | Path) -> dict:
     return {"json": str(json_path), "csv": str(csv_path)}
 
 
+def export_edge_points(edges, out_path: str | Path, step_mm: float = 2.0) -> dict:
+    """Export sampled points for selected edges to one CSV.
+
+    One row per sampled point, every step_mm along each edge:
+      edge_id, point_index, distance_mm,
+      x_mm, y_mm, z_mm,
+      tangent_x, tangent_y, tangent_z   (normalised, length 1)
+
+    Returns {"csv": path, "edges": n, "points": n}.
+    """
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    total_points = 0
+    with out_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["edge_id", "point_index", "distance_mm",
+                         "x_mm", "y_mm", "z_mm",
+                         "tangent_x", "tangent_y", "tangent_z"])
+        for edge in edges:
+            for i, point in enumerate(edge.sample(step_mm=step_mm)):
+                writer.writerow(point.to_row(edge.id, i))
+                total_points += 1
+    return {"csv": str(out_path), "edges": len(edges), "points": total_points}
+
+
 def export_seams(project: str, seams, out_dir: str | Path) -> dict:
     """Write <project>.json and <project>.csv for seams only (legacy)."""
     out_dir = Path(out_dir)
