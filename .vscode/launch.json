@@ -1,0 +1,1 @@
+{"configurations":[{"console":"integratedTerminal","justMyCode":true,"name":"Run WeldOS","program":"${workspaceFolder}/main.py","request":"launch","type":"debugpy"},{"args":["tests","-v"],"console":"integratedTerminal","justMyCode":true,"module":"pytest","name":"Run WeldOS tests","request":"launch","type":"debugpy"}],"version":"0.2.0"}
