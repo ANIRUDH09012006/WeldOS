@@ -84,7 +84,7 @@ def test_step_without_ocp_raises_clear_error(tmp_path):
     try:
         load_cad(step)
     except ImportError as exc:
-        assert "pythonocc-core" in str(exc)
+        assert "cadquery-ocp" in str(exc)
     except Exception:
         # If OCP *is* installed in this environment, a dummy file
         # fails differently — that is also fine, it must not crash silently.

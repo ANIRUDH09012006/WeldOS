@@ -10,20 +10,58 @@ Develop on **Ubuntu 22.04** if you can for Part 2 — ROS 2 and
 the UR driver only run properly on Linux. Part 1 runs on
 Windows too, which is where it is being developed now.
 
-## Quick start
+## Quick start — Windows (VS Code)
 
 ```bash
 cd WeldOS
-python3 -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python -m pytest tests/ -v       # no GUI needed — 15 tests
+git pull
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pytest tests/ -v       # no GUI needed — 20 tests
 python main.py
 ```
 
-If `pythonocc-core` fails on pip, install it with conda instead —
-see `requirements.txt`. The app still starts without it; STEP/IGES
-loading is disabled until it is installed, STL works first.
+**Pulling code does NOT install packages.** If you see
+`ModuleNotFoundError: No module named 'PySide6'`, run the
+`pip install -r requirements.txt` line above first.
+
+STEP files need OCP as well (not in requirements.txt, it is big):
+```bash
+python -m pip install cadquery-ocp
+```
+or with conda: `conda install -c conda-forge pythonocc-core`.
+The app still starts without it; STEP/IGES loading is disabled
+until it is installed, STL works first.
+
+## What was fixed 2026-11-05 — CAD upload + edge selection
+
+The first UI had two bugs that made it look like no CAD file
+was uploaded and edges could not be selected:
+
+1. `plotter.add_lines(edge.points)` crashed — PyVista's
+   `add_lines()` needs a NumPy array, not a Python list.
+   The crash happened after the mesh was cleared, so the
+   viewport went blank. Fixed in `cad/view.py`
+   (`edge_to_lines_array()`), with a test that calls
+   `add_lines()` offscreen.
+2. STEP shapes are not meshes — they are now tessellated
+   first (`cad/view.py: step_shape_to_vertices_faces()`),
+   so STEP files display as well as STL. STEP edge
+   extraction also had a cast bug (`TopoDS_Shape` → `TopoDS_Edge`)
+   and returned each edge twice — both fixed, with a test
+   that loads a real STEP box (12 unique edges).
+
+Edge selection now works three ways, and all three are
+kept in sync: click an edge in the viewport (Select mode,
+left-click picking), tick its checkbox in the Edges list,
+or click it in the Browser tree. Plus Select All / Clear.
+The viewport no longer calls `plotter.clear()` on redraw,
+which used to wipe the picking callback. Errors are shown
+with their full message instead of being swallowed.
+If a file still will not load, use **Load Sample** in the
+toolbar — if the sample model loads, the problem is the
+file, not the app. You can also drag-and-drop a CAD file
+onto the window.
 
 ## What you can do already — Fusion 360-style UI
 
@@ -34,18 +72,21 @@ The UI is laid out like Fusion 360:
 - **Left — Browser tree:** Models / Bodies / Edges / Selected Edges
 - **Centre — 3D viewport:** light-grey canvas, drag to orbit,
   scroll to zoom, right-drag to pan. ViewCube buttons: Top /
-  Front / Right / Iso. Click an edge in the viewport to select it.
+  Front / Right / Iso. In Select mode, left-click an edge in
+  the viewport to select it. If that does not work for you,
+  tick the edge in the Edges list — same result.
 - **Right — Properties tabs:** Edges | Move | Weld | Robot
 - **Bottom — Timeline:** Import CAD → Select Edges → Sample 2 mm
   → Export CSV, highlighting where you are in the workflow
 
 Workflow:
 1. `Import CAD` — load STL, STEP, STP, IGES or IGS.
+   Or `Load Sample` / drag-and-drop a file onto the window.
    Try `data/two_plates.stl` (two plates, 200 mm joint).
    STL gives 16 sharp feature edges; STEP gives true CAD edges.
 2. **Move the model** — Move tab: translate X/Y/Z, rotate X/Y/Z,
    Apply. Or just orbit / zoom / pan in the viewport.
-3. **Select edges** — click an edge in the viewport, or click it
+3. **Select edges** — click an edge in the viewport, or tick it
    in the Edges list / Browser tree. Select as many as you want;
    selected edges turn red, the rest stay blue.
 4. **Sample** — set the step (default 2.0 mm), Preview points.
@@ -73,6 +114,8 @@ WeldOS/
     loader.py        #   STL (trimesh) + STEP/IGES (OCP) loading
     edges.py         #   Edge model, sharp-edge extraction (STL),
                      #   true-edge extraction (STEP), 2 mm sampling
+    view.py          #   CAD -> PyVista: mesh conversion, edge lines,
+                     #   STEP tessellation (fixes the upload bug)
     geometry.py      #   seam maths, model transform (move/rotate)
   weld/              # TORCH CONTROL ONLY — no robot code
     parameters.py    #   WeldParameters: MIG/TIG, current, voltage,
@@ -81,6 +124,8 @@ WeldOS/
     power_source.py  #   PowerSource interface + SimulatedPowerSource
   robot/             # MOTION CONTROL ONLY — no weld code
     ur12e.py         #   UR12e facts: reach 1300 mm, payload 12 kg
+    kinematics.py    #   reachability check + RoboToolKit decision
+                     #   (Robotics Toolbox is NOT used — see that file)
     trajectory.py    #   Seam -> approach + weld points + retract
     driver.py        #   RobotDriver interface + SimulatedRobotDriver
   core/              # SHARED + COORDINATOR — the only place that
@@ -111,11 +156,18 @@ and `robot/` never imports `weld/`.
 If anything fails: arc OFF first, then robot STOP. A dry run
 does steps 1, 3 and 5 only — the arc never turns on.
 
+## RoboToolKit — decision
+
+**Not used.** Robotics Toolbox / RoboToolKit is for robot
+kinematics, not CAD import or edge selection, so it would
+not have fixed the bugs above. It also has no UR12e model
+(UR3 / UR5 / UR10 only) and its UR models download URDF
+files from GitHub at runtime — that download failed when
+we tried it, so it is fragile offline. Real FK/IK comes
+from the UR ROS 2 driver in Part 2. See `robot/kinematics.py`.
+
 ## Next steps, in order
 
-1. STEP edge-picking in the viewport (true edges are already
-   extracted; clicking them in 3D is the next step).
-2. STEP model transform (move/rotate) — STL transform is done.
-3. Then Part 2: replace `SimulatedRobotDriver` with the ROS 2
+1. Then Part 2: replace `SimulatedRobotDriver` with the ROS 2
    UR driver, and `SimulatedPowerSource` with the real welder
    driver — the coordinator in `core/job.py` does not change.

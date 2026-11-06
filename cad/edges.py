@@ -265,16 +265,19 @@ def extract_edges_from_step_shape(shape, step_mm: float = 2.0) -> list[Edge]:
         from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line
         from OCP.TopAbs import TopAbs_EDGE
         from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
     except ImportError as exc:
         raise ImportError(
-            "STEP edge extraction needs pythonocc-core (OCP), installed "
-            "with conda, not pip:  conda install -c conda-forge pythonocc-core"
+            "STEP edge extraction needs OCP. Install with pip: pip install cadquery-ocp, "
+            "or with conda: conda install -c conda-forge pythonocc-core"
         ) from exc
 
     edges: list[Edge] = []
     explorer = TopExp_Explorer(shape, TopAbs_EDGE)
     while explorer.More():
-        edge_shape = explorer.Current()
+        # Current() returns a TopoDS_Shape — cast it to TopoDS_Edge
+        # or BRepAdaptor_Curve() rejects it (TypeError).
+        edge_shape = TopoDS.Edge(explorer.Current())
         adaptor = BRepAdaptor_Curve(edge_shape)
         first, last = adaptor.FirstParameter(), adaptor.LastParameter()
         curve_type = adaptor.GetType()
@@ -299,6 +302,21 @@ def extract_edges_from_step_shape(shape, step_mm: float = 2.0) -> list[Edge]:
         if len(points) >= 2:
             edges.append(Edge(id="", points=points, source="step"))
         explorer.Next()
+
+    # Dedupe: OCP returns each edge once per adjacent face, so a
+    # box edge appears twice. Keep one copy per (start, end).
+    seen: dict = {}
+    for edge in edges:
+        key = tuple(sorted([
+            tuple(round(v, 4) for v in edge.start),
+            tuple(round(v, 4) for v in edge.end),
+        ]))
+        # For curved edges the start/end alone is not enough, but
+        # those are rare in weld seams; use the full point list.
+        if len(edge.points) > 2:
+            key = tuple(tuple(round(v, 4) for v in p) for p in edge.points)
+        seen.setdefault(key, edge)
+    edges = list(seen.values())
 
     # Longest first, numbered. Keep order stable for the UI list.
     edges.sort(key=lambda e: (-e.length_mm, e.start))

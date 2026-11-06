@@ -1,11 +1,15 @@
-# WeldOS Part 1 — Python 3.11 / 3.12
+# WeldOS Part 1 — Python 3.11 / 3.12 (3.14 works, but PySide6/pyvista
+# wheels for 3.14 are newer — if pip fails on 3.14, use Python 3.12)
 PySide6>=6.6          # UI (Qt for Python, LGPL — safe for a commercial product)
 pyvista>=0.43         # 3D viewer, built on VTK
 pyvistaqt>=0.11       # embeds the PyVista viewer inside the PySide6 window
 trimesh>=4.0          # STL loading (triangles only — no true CAD edges)
 numpy>=1.26           # coordinate maths
-# pythonocc-core (STEP / IGES, true faces + edges) is NOT on PyPI.
-# Install it with conda if you need STEP:
-#   conda install -c conda-forge pythonocc-core
-# The app starts without it; STEP loading is disabled until then.
+# STEP / IGES (true faces + edges) — pick ONE of these:
+#   Windows (pip):  pip install cadquery-ocp
+#   conda:          conda install -c conda-forge pythonocc-core
+# The app starts without either; STEP loading is disabled until then.
+# NOTE: RoboToolKit / Robotics Toolbox is NOT used (see robot/kinematics.py).
+# It has no UR12e model, and its UR models download URDFs from GitHub
+# at runtime. Real FK/IK comes from the UR ROS 2 driver in Part 2.
 pytest>=8.0           # tests (dev only)

@@ -8,7 +8,11 @@ STEP / IGES: true faces + edges — pythonocc-core (OCP). Installed via
 
 load_cad() returns:
   {"kind": "stl"|"step", "mesh_or_shape": ..., "bounds": ...,
-   "edges": [Edge, ...], "vertices": [[x,y,z], ...] | None}
+   "edges": [Edge, ...], "vertices": [[x,y,z], ...] | None,
+   "display_vertices": [[x,y,z], ...],
+   "display_faces": [[i0,i1,i2], ...]}
+  display_* is what the UI draws (see cad/view.py) — the UI
+  must never pass mesh_or_shape directly to PyVista for STEP.
 """
 from pathlib import Path
 
@@ -38,7 +42,9 @@ def _load_stl(path: Path) -> dict:
     edges = extract_edges_from_mesh(mesh)
     return {"kind": "stl", "mesh_or_shape": mesh,
             "bounds": mesh.bounds.tolist(), "edges": edges,
-            "vertices": mesh.vertices.tolist()}
+            "vertices": mesh.vertices.tolist(),
+            "display_vertices": mesh.vertices.tolist(),
+            "display_faces": mesh.faces.tolist()}
 
 
 def _load_step(path: Path) -> dict:
@@ -46,11 +52,12 @@ def _load_step(path: Path) -> dict:
         from OCP.STEPControl import STEPControl_Reader  # conda: pythonocc-core
     except ImportError as exc:
         raise ImportError(
-            "STEP support needs pythonocc-core, which is installed with conda, "
-            "not pip:  conda install -c conda-forge pythonocc-core"
+            "STEP support needs OCP. Install with pip: pip install cadquery-ocp, "
+            "or with conda: conda install -c conda-forge pythonocc-core"
         ) from exc
 
     from cad.edges import extract_edges_from_step_shape
+    from cad.view import step_shape_to_vertices_faces
 
     reader = STEPControl_Reader()
     if reader.ReadFile(str(path)) != 1:
@@ -58,5 +65,7 @@ def _load_step(path: Path) -> dict:
     reader.TransferRoots()
     shape = reader.OneShape()
     edges = extract_edges_from_step_shape(shape)
+    vertices, faces = step_shape_to_vertices_faces(shape)
     return {"kind": "step", "mesh_or_shape": shape, "bounds": None,
-            "edges": edges, "vertices": None}
+            "edges": edges, "vertices": None,
+            "display_vertices": vertices, "display_faces": faces}
