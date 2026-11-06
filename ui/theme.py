@@ -64,4 +64,46 @@ QTabBar::tab:selected { background: #ffffff; border-bottom-color: #ffffff; }
 QLabel { font-size: 12px; }
 QLabel[heading="true"] { font-weight: bold; font-size: 12px; color: #333333; }
 QStatusBar { background: #e6e6e6; color: #333333; font-size: 11px; }
+/* Ribbon (Fusion-style) */
+QWidget[ribbon="true"] { background: #eef1f3; border-bottom: 1px solid #c8c8c8; }
+QLabel[docTab="true"] {
+    background: #ffffff; border: 1px solid #c0c0c0; border-bottom: none;
+    border-top-left-radius: 4px; border-top-right-radius: 4px;
+    padding: 4px 14px; font-weight: bold; color: #222222;
+}
+QLabel[designLabel="true"] { font-weight: bold; color: #0696d7; padding: 0 8px; }
+QPushButton[ribbonTab="true"] {
+    background: transparent; border: none; border-bottom: 3px solid transparent;
+    padding: 6px 12px; font-size: 11px; font-weight: bold; color: #555555;
+}
+QPushButton[ribbonTab="true"]:hover { color: #0696d7; }
+QPushButton[ribbonTab="true"]:checked {
+    color: #0696d7; border-bottom-color: #0696d7; background: #ffffff;
+}
+QPushButton[ribbonButton="true"] {
+    background: #ffffff; border: 1px solid #d0d0d0; border-radius: 4px;
+    padding: 4px 6px; font-size: 11px; color: #222222;
+}
+QPushButton[ribbonButton="true"]:hover { border-color: #0696d7; background: #e8f4fb; }
+QPushButton[ribbonButton="true"]:checked { background: #0696d7; color: #ffffff; border-color: #0696d7; }
+QFrame[ribbonGroup="true"] {
+    background: #ffffff; border: 1px solid #d0d0d0; border-radius: 4px;
+}
+QLabel[ribbonGroupLabel="true"] { font-size: 10px; color: #888888; }
+QLabel[ribbonPlaceholder="true"] { color: #666666; font-size: 12px; padding: 18px; }
+/* ViewCube panel, hint bar, timeline */
+QFrame[viewCube="true"] {
+    background: rgba(255, 255, 255, 0.92); border: 1px solid #c0c0c0;
+    border-radius: 6px;
+}
+QFrame[viewCube="true"] QPushButton { padding: 3px 8px; font-size: 11px; }
+QLabel[hint="true"] {
+    background: #e6e6e6; color: #333333; padding: 4px 6px; font-size: 11px;
+}
+QFrame[timeline="true"] { background: #e6e6e6; border-top: 1px solid #c0c0c0; }
+QPushButton[transport="true"] { padding: 4px 10px; font-size: 12px; }
+QPushButton[timelineStep="true"] {
+    padding: 4px 10px; border: 1px solid #c0c0c0; border-radius: 10px;
+    background: #ffffff;
+}
 """
