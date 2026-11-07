@@ -93,3 +93,80 @@ def test_export_job(tmp_path):
     assert '"process": "MIG"' in text
     assert '"trajectory"' in text
     assert Path(out["csv"]).exists()
+
+
+def test_heat_input_and_deposition():
+    """Heat input / deposition are computed from the weld settings.
+
+    Defaults: 180 A, 22 V, 6 mm/s, 0.8 arc efficiency ->
+    22*180*0.8/6000 = 0.528 kJ/mm; at the design's 22.5 V it is
+    0.54 kJ/mm (matches the design's figure).
+    Deposition: 8 m/min of 1.0 mm wire, steel 7.85 g/cm3.
+    """
+    params = WeldParameters()
+    assert params.heat_input_kj_mm() == pytest.approx(0.528, abs=0.005)
+    assert WeldParameters(voltage_v=22.5).heat_input_kj_mm() == pytest.approx(0.54, abs=0.005)
+    # 8 m/min * 0.785 mm2 * 7.85 g/cm3 -> ~2.96 kg/h
+    assert params.deposition_kg_h() == pytest.approx(2.96, abs=0.05)
+    # TIG deposits no wire.
+    assert WeldParameters(process="TIG").deposition_kg_h() == 0.0
+
+
+def test_job_moves_two_seams():
+    """Whole-job move list: travel/approach/weld/retract per seam."""
+    from robot.trajectory import generate_job_moves, job_totals
+
+    seams = [
+        Seam(id="S-1", start=[0.0, 0.0, 0.0], end=[200.0, 0.0, 0.0]),
+        Seam(id="S-2", start=[0.0, 50.0, 0.0], end=[0.0, 50.0, 100.0]),
+    ]
+    moves = generate_job_moves(seams, travel_speed_mm_s=6.0,
+                               approach_mm=55.0, retract_mm=55.0,
+                               lead_in_mm=5.0, lead_out_mm=5.0, step_mm=10.0)
+    # 4 moves per seam, in order, indexed from 1.
+    assert [m["index"] for m in moves] == list(range(1, 9))
+    assert [m["kind"] for m in moves] == (
+        ["travel", "approach", "weld", "retract"] * 2)
+    assert [m["seam_id"] for m in moves] == ["S-1"] * 4 + ["S-2"] * 4
+    # The weld run starts 5 mm before the seam and ends 5 mm after.
+    weld = moves[2]
+    assert weld["from"] == [-5.0, 0.0, 0.0]
+    assert weld["to"] == [205.0, 0.0, 0.0]
+    # Weld time: 210 mm at 6 mm/s = 35 s.
+    assert weld["duration_s"] == pytest.approx(35.0, abs=0.01)
+    # Travel goes from home to above the first seam start.
+    assert moves[0]["from"] == [0.0, 0.0, 200.0]
+    assert moves[0]["to"] == [-5.0, 0.0, 55.0]
+    # The second travel starts where the first retract ended.
+    assert moves[4]["from"] == moves[3]["to"]
+    totals = job_totals(moves)
+    assert totals["waypoints"] > 0
+    assert totals["cycle_time_s"] > 0
+    assert 0 < totals["arc_on_pct"] < 100
+
+
+def test_job_moves_empty_and_zero_length():
+    from robot.trajectory import generate_job_moves
+
+    assert generate_job_moves([]) == []
+    with pytest.raises(ValueError):
+        generate_job_moves([Seam(id="S-0", start=[1.0, 1.0, 1.0],
+                                 end=[1.0, 1.0, 1.0])])
+
+
+def test_urscript_preview_is_marked_not_for_execution(tmp_path):
+    """The .script preview must say it is not validated to run."""
+    from core.exporter import export_urscript
+    from robot.trajectory import generate_job_moves
+
+    seams = [Seam(id="S-1", start=[0.0, 0.0, 0.0], end=[200.0, 0.0, 0.0])]
+    moves = generate_job_moves(seams)
+    out = export_urscript(moves, tmp_path / "WELD.SCRIPT")
+    text = Path(out["script"]).read_text()
+    assert "NOT validated for execution" in text
+    assert "Do not run this on a real robot" in text
+    assert "def WELDOS_WELD():" in text
+    assert text.count("movel(") >= len(moves)
+    assert "# arc on" in text and "# arc off" in text
+    # Positions are in metres for URScript.
+    assert "p[0.2000" in text or "p[-0.0050" in text

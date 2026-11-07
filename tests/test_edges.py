@@ -89,3 +89,26 @@ def test_step_without_ocp_raises_clear_error(tmp_path):
         # If OCP *is* installed in this environment, a dummy file
         # fails differently — that is also fine, it must not crash silently.
         pass
+
+
+def test_stl_edges_have_confidence():
+    """Detection confidence: a heuristic from the dihedral angle.
+
+    The sample plates meet at 90 deg, so every edge should score
+    high (90-99), and the longest joint edges should be near 99.
+    """
+    result = load_cad(Path(__file__).resolve().parents[1] / "data" / "two_plates.stl")
+    edges = result["edges"]
+    assert len(edges) == 16
+    for edge in edges:
+        assert edge.confidence is not None
+        assert 90 <= edge.confidence <= 99
+    # The outer 200 mm edges are square 90 deg joints.
+    outer = [e for e in edges if e.length_mm == 200.0 and abs(e.start[1]) == 50.0]
+    assert outer and all(e.confidence == 99 for e in outer)
+
+
+def test_edge_confidence_in_dict():
+    edge = edge_from_points("Edge-01", [0.0, 0.0, 0.0], [200.0, 0.0, 0.0])
+    edge.confidence = 97
+    assert edge.to_dict()["confidence"] == 97

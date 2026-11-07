@@ -45,6 +45,12 @@ class Edge:
     id: str
     points: list  # [[x, y, z], ...] in mm, in order along the edge
     source: str = "stl"  # "stl" | "step" | "manual"
+    # Detection confidence 0-99 (None = not scored). A heuristic,
+    # not a measurement: for STL it comes from how sharp the
+    # dihedral angle is between the two faces meeting at the edge
+    # (sharper = more certainly a real edge); STEP true edges score
+    # 99 because they come from the CAD model itself.
+    confidence: int | None = None
 
     @property
     def start(self) -> list:
@@ -127,6 +133,7 @@ class Edge:
                 "start": self.start, "end": self.end,
                 "length_mm": round(self.length_mm, 3),
                 "direction": [round(v, 6) for v in self.direction],
+                "confidence": self.confidence,
                 "points": [[round(float(v), 3) for v in p] for p in self.points]}
 
 
@@ -172,24 +179,32 @@ def extract_edges_from_mesh(mesh, sharp_angle_deg: float = 25.0) -> list[Edge]:
             key = (min(a, b), max(a, b))
             edge_faces.setdefault(key, []).append(fi)
 
-    sharp: list[tuple[list, list]] = []
+    sharp: list[tuple[list, list, int]] = []
     cos_limit = math.cos(math.radians(sharp_angle_deg))
     for (a, b), fis in edge_faces.items():
         if len(fis) == 1:
-            sharp.append((vertices[a].tolist(), vertices[b].tolist()))
+            # Boundary edge: only one face, so it is a real outline.
+            sharp.append((vertices[a].tolist(), vertices[b].tolist(), 95))
         elif len(fis) == 2:
             dot = float(np.dot(normals[fis[0]], normals[fis[1]]))
             if dot < cos_limit:  # angle between faces > sharp_angle_deg
-                sharp.append((vertices[a].tolist(), vertices[b].tolist()))
+                angle_deg = math.degrees(math.acos(max(-1.0, min(1.0, dot))))
+                # 90 at the threshold angle, 99 at a square 90 deg joint.
+                conf = 90 + int(round(9 * max(0.0, min(1.0, (angle_deg - sharp_angle_deg) / 65.0))))
+                sharp.append((vertices[a].tolist(), vertices[b].tolist(), conf))
         # Edges shared by >2 faces: keep them, they are a real feature.
         elif len(fis) > 2:
-            sharp.append((vertices[a].tolist(), vertices[b].tolist()))
+            sharp.append((vertices[a].tolist(), vertices[b].tolist(), 95))
 
     return _merge_collinear(sharp)
 
 
 def _merge_collinear(segments: list) -> list[Edge]:
-    """Merge collinear contiguous segments into maximal straight edges."""
+    """Merge collinear contiguous segments into maximal straight edges.
+
+    Each segment is (a, b, confidence); a merged edge keeps the
+    lowest confidence of its segments (conservative).
+    """
     if not segments:
         return []
 
@@ -211,11 +226,11 @@ def _merge_collinear(segments: list) -> list[Edge]:
         return (d, offset)
 
     groups: dict = {}
-    for a, b in segments:
+    for a, b, conf in segments:
         direction = [y - x for x, y in zip(a, b)]
         if math.sqrt(sum(v * v for v in direction)) < 1e-9:
             continue
-        groups.setdefault(_key(a, direction), []).append((a, b))
+        groups.setdefault(_key(a, direction), []).append((a, b, conf))
 
     edges: list[Edge] = []
     for (direction, _offset), segs in groups.items():
@@ -224,23 +239,25 @@ def _merge_collinear(segments: list) -> list[Edge]:
         # Re-derive a base point from the first segment.
         base = segs[0][0]
         intervals = []
-        for a, b in segs:
+        for a, b, conf in segs:
             ta = sum((a[i] - base[i]) * d[i] for i in range(3))
             tb = sum((b[i] - base[i]) * d[i] for i in range(3))
-            intervals.append((min(ta, tb), max(ta, tb)))
+            intervals.append((min(ta, tb), max(ta, tb), conf))
         intervals.sort()
         merged = []
-        for lo, hi in intervals:
+        for lo, hi, conf in intervals:
             if merged and lo <= merged[-1][1] + 1e-6:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+                prev_lo, prev_hi, prev_conf = merged[-1]
+                merged[-1] = (prev_lo, max(prev_hi, hi), min(prev_conf, conf))
             else:
-                merged.append((lo, hi))
-        for lo, hi in merged:
+                merged.append((lo, hi, conf))
+        for lo, hi, conf in merged:
             if hi - lo < 1e-6:
                 continue
             start = [base[i] + d[i] * lo for i in range(3)]
             end = [base[i] + d[i] * hi for i in range(3)]
-            edges.append(Edge(id="", points=[start, end], source="stl"))
+            edges.append(Edge(id="", points=[start, end], source="stl",
+                              confidence=conf))
 
     # Sort longest first, then by start point, and number them.
     edges.sort(key=lambda e: (-e.length_mm, e.start))
@@ -300,7 +317,8 @@ def extract_edges_from_step_shape(shape, step_mm: float = 2.0) -> list[Edge]:
                     cleaned.append(p)
             points = cleaned
         if len(points) >= 2:
-            edges.append(Edge(id="", points=points, source="step"))
+            # True CAD edges score 99 — they come from the model itself.
+            edges.append(Edge(id="", points=points, source="step", confidence=99))
         explorer.Next()
 
     # Dedupe: OCP returns each edge once per adjacent face, so a

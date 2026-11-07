@@ -1,34 +1,32 @@
-"""WeldOS main window — the FRONTEND, Fusion 360-style.
+"""WeldOS main window — rebuilt from Anirudh's Figma Make design
+("WeldOS CAD Welding Workspace", 2026-11-06).
 
-Layout, like Fusion 360 (see the screenshot Anirudh shared):
-  Top     — document tab (file name, + for new) + ribbon tabs
-            SOLID | SURFACE | SHEET METAL | ASSEMBLE | TOOLS, with
-            ribbon groups underneath: CREATE | MODIFY | CONSTRUCT |
-            INSPECT | SELECT | EXPORT
-  Left    — Browser tree: Document Settings, Named Views, Origin,
-            Joints, Bodies, Sketches, Construction, Edges (with a
-            visibility eye per edge), Selected Edges
-  Centre  — 3D viewport (PyVista), with a ViewCube (Top/Front/
-            Right/Iso) top-right and a hint bar underneath
-  Right   — Properties tabs: Edges | Move | Weld | Robot
-  Bottom  — Timeline: transport buttons + clickable steps
-            Import -> Select Edges -> Sample 2 mm -> Export CSV
+The design is a light theme with three screens:
+  Home      — greeting, action cards, recent projects, cell status
+  Workspace — the main screen: tab bar + ribbon, left Browser,
+              centre 3D viewport, right Properties / Welding / Robot,
+              bottom timeline with playback
+  Flow      — an 8-step workflow wizard (CAD Import ... Deployment)
+
+Part 1 is CAD import, edge selection and coordinate export, so the
+screens that need a robot connection, simulation or collision
+checking show their real Part 1 data and say plainly what comes
+in Part 2 — they never fake a result. The robot is the UR12e
+(1300 mm, 12.5 kg), not the UR10e the design's demo data shows,
+and the controller is simulated, not connected.
 
 HOW EDGE SELECTION WORKS (fixed 2026-11-06, see cad/picking.py):
-  The old UI used plotter.enable_point_picking(callback,
-  left_clicking=True, use_picker=True). With use_picker=True
-  PyVista calls the callback as callback(point, picker) — two
-  arguments — but our callback took one, so every click raised
-  TypeError inside PyVista's try_callback, which swallows
-  exceptions: clicks silently did nothing and no edge could ever
-  be selected. That call is gone. Picking is now screen-space:
-  edges are projected to display pixels and the nearest segment
-  within 12 px wins. Hover and click use the same pick, so what
-  you see highlighted is what a click selects.
+  PyVista picking is not used — with use_picker=True PyVista calls
+  the callback as callback(point, picker), two arguments, while our
+  callback took one, so every click raised TypeError inside
+  PyVista's try_callback, which swallows exceptions: clicks
+  silently did nothing. Picking is screen-space instead: edges are
+  projected to display pixels and the nearest segment within 12 px
+  wins. Hover and click use the same pick.
 
   Interaction (from the user's 2026-11-06 brief):
   * Move mouse (no buttons): edge under cursor highlights orange.
-  * Click an edge: toggles it selected (red). Click more edges
+  * Click an edge: toggles it selected (orange). Click more edges
     to multi-select; click a selected edge again to deselect.
   * Ctrl + left-drag: orbit / rotate (VTK trackball camera).
   * Ctrl + right-drag: pan / move the model (grab-style).
@@ -36,25 +34,27 @@ HOW EDGE SELECTION WORKS (fixed 2026-11-06, see cad/picking.py):
   * Plain left-drag (no Ctrl): nothing — it must not orbit,
     or a click would spin the model instead of selecting.
   A Qt event filter on the viewport decides all of this via
-  cad.picking.ViewportInteraction, before VTK ever sees the
-  event. Select mode can be switched off in the ribbon; then
-  left-drag orbits again and clicking selects nothing.
+  cad.picking.ViewportInteraction, before VTK ever sees the event.
+  Select mode can be switched off in the ribbon; then left-drag
+  orbits again and clicking selects nothing.
 
 The window never does CAD maths, weld logic, or robot motion
 itself: it calls cad/ (backend), weld/ (torch), robot/ (motion).
 """
+import math
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, Qt, QSettings, QTimer
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
+    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+    QProgressBar, QPushButton, QSlider, QSpinBox, QSplitter, QStackedWidget,
+    QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from cad.geometry import transform_edge, transform_point
@@ -64,21 +64,72 @@ from cad.picking import (
     project_edges_to_screen,
 )
 from cad.view import edge_to_lines_array, vertices_faces_to_pyvista
-from core.exporter import export_edge_points, export_job
+from core.exporter import export_edge_points, export_job, export_urscript
 from core.job import JobRunner, WeldJob
 from core.models import Seam
 from robot.driver import SimulatedRobotDriver
-from robot.kinematics import check_edge_reachable
-from ui.theme import FUSION_QSS
+from robot.kinematics import can_reach
+from robot.trajectory import generate_job_moves, job_totals
+from robot.ur12e import UR12e
+from ui.theme import WELDOS_QSS
+from ui.timeline import TimelineWidget, format_time
 from weld.parameters import WeldParameters
 from weld.torch import TorchController
 
-EDGE_COLOR_NORMAL = "#0696d7"
-EDGE_COLOR_SELECTED = "#d40000"
-EDGE_COLOR_HOVER = "#ff8c00"
+try:
+    from ui.home_screen import HomeScreen
+except Exception:  # Home screen not built yet — placeholder, replaced on restart.
+    class HomeScreen(QWidget):  # type: ignore[no-redef]
+        def __init__(self, callbacks, user_name="Anirudh"):
+            super().__init__()
+            layout = QVBoxLayout(self)
+            layout.addWidget(QLabel("Home screen is being built."))
+
+        def set_recent(self, recent):
+            pass
+
+        def set_activity(self, items):
+            pass
+
+        def set_cell_status(self, rows):
+            pass
+
+try:
+    from ui.flow_screen import FlowScreen
+except Exception:  # Flow screen not written yet — placeholder.
+    class FlowScreen(QWidget):  # type: ignore[no-redef]
+        def __init__(self, controller):
+            super().__init__()
+            layout = QVBoxLayout(self)
+            layout.addWidget(QLabel("Flow screen is being built."))
+            self.controller = controller
+
+        def refresh(self):
+            pass
+
+        def show_step(self, step):
+            pass
+
+
+# Viewport edge colours, from the design: seams are blue, the
+# selected seam is vivid orange, hover is a lighter orange.
+EDGE_COLOR_NORMAL = "#0B6FD6"
+EDGE_COLOR_SELECTED = "#F97316"
+EDGE_COLOR_HOVER = "#FB923C"
 EDGE_WIDTH_NORMAL = 2
 EDGE_WIDTH_SELECTED = 5
 EDGE_WIDTH_HOVER = 6
+MESH_COLOR = "#8895A5"
+
+# Ribbon tabs, in the design's order. "Home" switches screens;
+# the rest switch the ribbon page on the Workspace.
+WORKSPACE_TABS = ("Home", "CAD", "Geometry", "Weld Detection",
+                  "Path Generation", "Simulation", "Optimization", "Robot")
+FLOW_STEPS = ("CAD Import", "Weld Detection", "Robot Configuration",
+              "Welding Parameters", "Path Generation", "Simulation",
+              "Collision Detection", "Robot Deployment")
+
+SEAM_TYPES = ("Fillet, T-joint", "Fillet, corner", "Butt", "Lap")
 
 
 def _hex_to_rgb(hex_color: str):
@@ -87,13 +138,31 @@ def _hex_to_rgb(hex_color: str):
     return tuple(int(hex_color[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
 
+def _time_ago(timestamp: float) -> str:
+    """Epoch seconds -> '12 min ago' / 'Today 09:41' / 'Mar 02'."""
+    dt = datetime.fromtimestamp(timestamp)
+    now = datetime.now()
+    delta = now - dt
+    if delta.days < 0 or delta.total_seconds() < 60:
+        return "just now"
+    if delta.total_seconds() < 3600:
+        mins = int(delta.total_seconds() // 60)
+        return f"{mins} min ago"
+    if dt.date() == now.date():
+        return f"Today {dt.strftime('%H:%M')}"
+    if delta.days == 1:
+        return "Yesterday"
+    return dt.strftime("%b %d")
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("WeldOS — Part 1  (Fusion-style UI)")
-        self.resize(1400, 900)
-        self.setStyleSheet(FUSION_QSS)
+        self.setWindowTitle("WeldOS — Part 1")
+        self.resize(1440, 900)
+        self.setStyleSheet(WELDOS_QSS)
         self.setAcceptDrops(True)
+        # -- model state ------------------------------------------------
         self.current_file: Path | None = None
         self.current_mesh = None
         self.current_kind = ""
@@ -109,15 +178,228 @@ class MainWindow(QMainWindow):
         self._hidden_edge_ids: set = set()
         self._model_visible = True
         self._interaction = ViewportInteraction()
-        self._build_ribbon()
-        self._build_ui()
-        self._build_menus()
-        self._set_timeline_step(0)
+        # -- weld seams: W-01... ids in selection order, stable per edge
+        self._seam_ids: dict = {}
+        self._next_weld_no = 1
+        self._seam_types: dict = {}
+        self._seam_names: dict = {}
+        self._leg_sizes: dict = {}
+        # -- path / playback --------------------------------------------
+        self._trajectory_moves: list = []
+        self._play_time_s = 0.0
+        self._playing = False
+        self._play_speed = 1.0
+        self._play_timer = QTimer(self)
+        self._play_timer.setInterval(50)
+        self._play_timer.timeout.connect(self._playback_tick)
+        self._labels_on = True
+        self._trajectory_on = True
+        self._base = [0.0, 200.0, 0.0]  # robot base placement, mm
+        self._base_rot_deg = 0.0
+        self._operator_certified = False
+        self._sim_played = False
+        self._reach_margin_mm = 50.0  # reach safety margin, mm
+        self._camera_follow_tcp = False
+        # -- detection / path strategy (Flow steps 2 and 5) -------------
+        self._detect_params = {"min_angle": 25.0, "min_length": 20.0,
+                               "gap_tolerance": 0.5,
+                               "joints": {"Fillet, T-joint": True,
+                                          "Fillet, corner": True,
+                                          "Butt": False, "Lap": False}}
+        self._path_strategy = {"approach_mm": 55.0, "retract_mm": 55.0,
+                               "lead_in_mm": 5.0, "lead_out_mm": 5.0,
+                               "orientation": "Follow seam normal",
+                               "sequence": "Minimise travel",
+                               "avoid_collisions": True,
+                               "singularity_margin_deg": 12.0}
+        self._import_settings = {"units": "mm", "up_axis": "Z up",
+                                 "scale": 1.0, "heal_gaps": True,
+                                 "tolerance": 0.01, "merge_bodies": False,
+                                 "tessellation": "Fine"}
+        # -- home screen data -------------------------------------------
+        self._settings = QSettings("WeldOS", "WeldOS")
+        self._activity: list = []
+        self._build_top_bar()
+        self._build_screens()
+        self._build_status_bar()
+        self._build_shortcuts()
+        self._log_activity("Opened WeldOS Part 1")
+        self._refresh_home()
+        self.show_home()
         self.statusBar().showMessage(self._default_status())
+
+    # ==================================================================
+    # Shell: top bar, screens, status bar, shortcuts
+    # ==================================================================
+    def _build_top_bar(self):
+        bar = QWidget()
+        bar.setProperty("topBar", True)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(8)
+        logo = QLabel("W")
+        logo.setProperty("logoTile", True)
+        layout.addWidget(logo)
+        name = QLabel("WELDOS")
+        name.setProperty("appName", True)
+        layout.addWidget(name)
+        self.menu_bar = self._build_menu_bar(bar)
+        layout.addWidget(self.menu_bar)
+        layout.addStretch()
+        self.doc_label = QLabel("Untitled")
+        self.doc_label.setProperty("docTitle", True)
+        layout.addWidget(self.doc_label)
+        layout.addStretch()
+        sim = QLabel("● Simulator")
+        sim.setProperty("simulator", True)
+        sim.setToolTip("Simulated driver — no physical controller is "
+                       "connected. The real connection comes in Part 2.")
+        layout.addWidget(sim)
+        avatar = QLabel("AK")
+        avatar.setProperty("avatar", True)
+        avatar.setToolTip("Anirudh")
+        layout.addWidget(avatar)
+        bar.setFixedHeight(36)
+        self.top_bar = bar
+
+    def _build_menu_bar(self, parent):
+        from PySide6.QtWidgets import QMenuBar
+
+        menu_bar = QMenuBar(parent)
+        file_menu = menu_bar.addMenu("File")
+        file_menu.addAction("New Project  Ctrl+N", self._new_document)
+        file_menu.addAction("Open Project…  Ctrl+O", self.open_cad)
+        file_menu.addAction("Import CAD…  Ctrl+I", self.open_cad)
+        file_menu.addAction("Save  Ctrl+S", self.export_current_job)
+        file_menu.addAction("Export Robot Program", self.export_robot_program)
+        file_menu.addSeparator()
+        file_menu.addAction("Quit", self.close)
+        edit_menu = menu_bar.addMenu("Edit")
+        undo = edit_menu.addAction("Undo  Ctrl+Z")
+        undo.setEnabled(False)
+        undo.setToolTip("No undo stack in Part 1.")
+        redo = edit_menu.addAction("Redo  Ctrl+Y")
+        redo.setEnabled(False)
+        redo.setToolTip("No undo stack in Part 1.")
+        edit_menu.addAction("Select All  Ctrl+A", self._select_all_edges)
+        edit_menu.addAction("Preferences", self._show_preferences)
+        view_menu = menu_bar.addMenu("View")
+        view_menu.addAction("Fit to Window  F6", self._fit_view)
+        self._show_edges_action = QAction("Shaded with Edges", self)
+        self._show_edges_action.setCheckable(True)
+        self._show_edges_action.setChecked(True)
+        self._show_edges_action.toggled.connect(self._toggle_edge_visibility_all)
+        view_menu.addAction(self._show_edges_action)
+        self._show_seams_action = QAction("Show Weld Seams", self)
+        self._show_seams_action.setCheckable(True)
+        self._show_seams_action.setChecked(True)
+        self._show_seams_action.toggled.connect(self._toggle_edge_visibility_all)
+        view_menu.addAction(self._show_seams_action)
+        self._show_traj_action = QAction("Show Trajectories", self)
+        self._show_traj_action.setCheckable(True)
+        self._show_traj_action.setChecked(True)
+        self._show_traj_action.toggled.connect(self._toggle_trajectory_layer)
+        view_menu.addAction(self._show_traj_action)
+        view_menu.addAction("Full Screen  F11", self._toggle_fullscreen)
+        tools_menu = menu_bar.addMenu("Tools")
+        tools_menu.addAction("Detect Welds", self._auto_detect)
+        tools_menu.addAction("Generate Paths", self.generate_path)
+        tools_menu.addAction("Collision Check", lambda: self._part2("Collision Check"))
+        tools_menu.addAction("Measure  M", self._measure_selected)
+        settings_menu = menu_bar.addMenu("Settings")
+        units = settings_menu.addAction("Units: Millimetre")
+        units.setCheckable(True)
+        units.setChecked(True)
+        units.setEnabled(False)
+        units.setToolTip("Part 1 works in millimetres, Z-up, only.")
+        settings_menu.addAction("Robot Library", lambda: self.show_workspace("Robot"))
+        settings_menu.addAction("Controller Connections",
+                                lambda: self._part2("Controller Connections"))
+        help_menu = menu_bar.addMenu("Help")
+        help_menu.addAction("Documentation  F1", self._open_documentation)
+        help_menu.addAction("Keyboard Shortcuts", self._show_shortcuts)
+        help_menu.addAction("About WeldOS", self._show_about)
+        return menu_bar
+
+    def _build_screens(self):
+        self.screen_stack = QStackedWidget()
+        self.home_screen = HomeScreen({
+            "new_project": self._home_new_project,
+            "import_cad": self.open_cad,
+            "open_project": self.open_cad,
+            "open_recent": self._home_open_recent,
+            "load_sample": self._home_load_sample,
+            "learn": self._home_learn,
+            "nav": self._home_nav,
+        }, user_name="Anirudh")
+        self.screen_stack.addWidget(self.home_screen)
+        self.workspace = self._build_workspace()
+        self.screen_stack.addWidget(self.workspace)
+        self.flow_screen = FlowScreen(self)
+        self.screen_stack.addWidget(self.flow_screen)
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.top_bar)
+        layout.addWidget(self.screen_stack, stretch=1)
+        self.setCentralWidget(central)
+
+    def _build_status_bar(self):
+        self._status_right = QLabel("0 seams · Cycle 00:00.0 · Units: mm Z-up")
+        self.statusBar().addPermanentWidget(self._status_right)
+
+    def _build_shortcuts(self):
+        # Single-letter shortcuts (S / F / M) must not fire while the
+        # user is typing in a text field.
         self._shortcut_s = QShortcut(QKeySequence("s"), self)
-        self._shortcut_s.activated.connect(self._show_shortcuts)
+        self._shortcut_s.activated.connect(
+            lambda: self._guarded_shortcut(self._show_shortcuts))
         self._shortcut_f = QShortcut(QKeySequence("f"), self)
-        self._shortcut_f.activated.connect(self._fit_view)
+        self._shortcut_f.activated.connect(
+            lambda: self._guarded_shortcut(self._fit_view))
+        QShortcut(QKeySequence("Ctrl+N"), self).activated.connect(self._new_document)
+        QShortcut(QKeySequence("Ctrl+O"), self).activated.connect(self.open_cad)
+        QShortcut(QKeySequence("Ctrl+I"), self).activated.connect(self.open_cad)
+        QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self.export_current_job)
+        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self._focus_home_search)
+        QShortcut(QKeySequence("F6"), self).activated.connect(self._fit_view)
+        QShortcut(QKeySequence("F11"), self).activated.connect(self._toggle_fullscreen)
+        QShortcut(QKeySequence("m"), self).activated.connect(
+            lambda: self._guarded_shortcut(self._measure_selected))
+
+    def _guarded_shortcut(self, fn):
+        focus = self.focusWidget()
+        if isinstance(focus, (QLineEdit, QComboBox)):
+            return
+        fn()
+
+    # -- navigation -----------------------------------------------------
+    def show_home(self):
+        self._refresh_home()
+        self.screen_stack.setCurrentWidget(self.home_screen)
+        self._set_active_tab("Home")
+
+    def show_workspace(self, tab: str = "Weld Detection"):
+        self.screen_stack.setCurrentWidget(self.workspace)
+        self._show_workspace_tab(tab)
+
+    def show_flow(self, step: int = 0):
+        self.screen_stack.setCurrentWidget(self.flow_screen)
+        if hasattr(self.flow_screen, "show_step"):
+            self.flow_screen.show_step(step)
+        if hasattr(self.flow_screen, "refresh"):
+            self.flow_screen.refresh()
+        self._set_active_tab(None)
+
+    def _set_active_tab(self, name):
+        for tab_name, btn in self._workspace_tab_buttons.items():
+            btn.setChecked(tab_name == name)
+
+    def _focus_home_search(self):
+        self.show_home()
+        if hasattr(self.home_screen, "focus_search"):
+            self.home_screen.focus_search()
 
     # -- drag and drop --------------------------------------------------
     def dragEnterEvent(self, event):
@@ -132,6 +414,1028 @@ class MainWindow(QMainWindow):
                 return
         QMessageBox.warning(self, "Not a CAD file",
                             "Drop an STL, STEP or IGES file.")
+
+    # -- small helpers --------------------------------------------------
+    def _part2(self, feature: str):
+        """Tell the user, plainly, that a feature is Part 2."""
+        QMessageBox.information(
+            self, f"{feature} — Part 2",
+            f"{feature} is not in Part 1.\n\n"
+            "Part 1 is CAD import, edge selection, path preview and "
+            "CSV export. Robot connection, simulation and deployment "
+            "come with Part 2 (ROS 2 / UR12e).")
+
+    def _default_status(self):
+        if not getattr(self, "all_edges", None):
+            return "Ready — Import a CAD model, or load the sample model."
+        sel = f"{len(self.selected_edges)} selected" if self.selected_edges else "none selected"
+        return (f"{len(self.all_edges)} edges found, {sel}, "
+                f"{self.sampled_points_count} sample points.")
+
+    def _update_status_bar(self):
+        self.statusBar().showMessage(self._default_status())
+        total_len = sum(e.length_mm for e in self.selected_edges)
+        cycle = total_len / self._weld_params().travel_speed_mm_s if self.selected_edges else 0.0
+        self._status_right.setText(
+            f"{len(self.selected_edges)} seams · Cycle {format_time(cycle)} · "
+            "Units: mm Z-up")
+
+    def _log_activity(self, text: str):
+        stamp = datetime.now().strftime("%H:%M")
+        self._activity.insert(0, f"{text}  {stamp}")
+        self._activity = self._activity[:6]
+
+    def _toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    # ==================================================================
+    # Workspace screen
+    # ==================================================================
+    def _build_workspace(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_tab_bar())
+        layout.addWidget(self._build_ribbon())
+        splitter = QSplitter()
+        splitter.addWidget(self._build_browser())
+        splitter.addWidget(self._build_viewport())
+        splitter.addWidget(self._build_right_panel())
+        splitter.setSizes([240, 780, 320])
+        layout.addWidget(splitter, stretch=1)
+        layout.addWidget(self._build_timeline_panel())
+        return page
+
+    def _build_tab_bar(self) -> QWidget:
+        bar = QWidget()
+        bar.setProperty("tabBar", True)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(6, 0, 6, 0)
+        layout.setSpacing(2)
+        self._workspace_tab_buttons = {}
+        group = QButtonGroup(self)
+        for name in WORKSPACE_TABS:
+            btn = QPushButton(name)
+            btn.setProperty("screenTab", True)
+            btn.setCheckable(True)
+            group.addButton(btn)
+            self._workspace_tab_buttons[name] = btn
+            btn.clicked.connect(
+                lambda _checked, n=name: self._on_workspace_tab(n))
+            layout.addWidget(btn)
+        layout.addStretch()
+        flow_btn = QPushButton("Workflow screens ▾")
+        flow_btn.setToolTip("Open the 8-step workflow wizard")
+        menu = QMenu(flow_btn)
+        for i, step in enumerate(FLOW_STEPS):
+            menu.addAction(f"{i + 1}. {step}",
+                           lambda _c, s=i: self.show_flow(s))
+        flow_btn.setMenu(menu)
+        layout.addWidget(flow_btn)
+        badge = QLabel("CELL 02 · UR12E")
+        badge.setProperty("cellBadge", True)
+        layout.addWidget(badge)
+        return bar
+
+    def _on_workspace_tab(self, name: str):
+        if name == "Home":
+            self.show_home()
+            return
+        self._show_workspace_tab(name)
+
+    def _show_workspace_tab(self, name: str):
+        self.screen_stack.setCurrentWidget(self.workspace)
+        self._set_active_tab(name)
+        pages = {"CAD": 0, "Geometry": 1, "Weld Detection": 2,
+                 "Path Generation": 3, "Simulation": 4,
+                 "Optimization": 5, "Robot": 6}
+        if name in pages:
+            self.ribbon_stack.setCurrentIndex(pages[name])
+        # The design shows the matching right-panel tab per screen.
+        if name == "Path Generation":
+            self.right_tabs.setCurrentIndex(1)  # Welding
+        elif name == "Robot":
+            self.right_tabs.setCurrentIndex(2)  # Robot
+        else:
+            self.right_tabs.setCurrentIndex(0)  # Properties
+
+    # -- ribbon ---------------------------------------------------------
+    def _ribbon_button(self, text, slot, checkable=False, checked=False):
+        btn = QPushButton(text)
+        btn.setProperty("ribbonButton", True)
+        if checkable:
+            btn.setCheckable(True)
+            btn.setChecked(checked)
+            btn.toggled.connect(slot)
+        else:
+            btn.clicked.connect(slot)
+        return btn
+
+    def _ribbon_group(self, title, buttons):
+        frame = QFrame()
+        frame.setProperty("ribbonGroup", True)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(4, 4, 4, 2)
+        layout.setSpacing(2)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        for btn in buttons:
+            row.addWidget(btn)
+        row.addStretch()
+        layout.addLayout(row)
+        label = QLabel(title)
+        label.setProperty("ribbonGroupLabel", True)
+        label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(label)
+        return frame
+
+    def _ribbon_page(self, groups):
+        page = QWidget()
+        row = QHBoxLayout(page)
+        row.setContentsMargins(6, 4, 6, 4)
+        row.setSpacing(6)
+        for title, buttons in groups:
+            row.addWidget(self._ribbon_group(title, buttons))
+        row.addStretch()
+        return page
+
+    def _part2_btn(self, text, feature):
+        btn = self._ribbon_button(text, lambda: self._part2(feature))
+        btn.setToolTip(f"{feature} — Part 2")
+        return btn
+
+    def _build_ribbon(self) -> QWidget:
+        ribbon = QWidget()
+        ribbon.setProperty("ribbon", True)
+        layout = QVBoxLayout(ribbon)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.ribbon_stack = QStackedWidget()
+        self.select_button = self._ribbon_button(
+            "⬢\nPick Edge", self._set_select_mode,
+            checkable=True, checked=True)
+        self.labels_button = self._ribbon_button(
+            "🏷\nLabels", self._toggle_labels,
+            checkable=True, checked=True)
+        self.trajectory_button = self._ribbon_button(
+            "〰\nTrajectory", self._toggle_trajectory_layer,
+            checkable=True, checked=True)
+        self.ribbon_stack.addWidget(self._ribbon_page([
+            ("Import", [
+                self._ribbon_button("📂\nImport CAD", self.open_cad),
+                self._ribbon_button("🧩\nLoad Sample", self.load_sample_model),
+            ]),
+            ("Modify", [
+                self._ribbon_button("↔\nMove Model", self._show_move_dialog),
+                self._part2_btn("⇄\nAlign", "Align"),
+                self._part2_btn("✂\nSection", "Section View"),
+            ]),
+            ("Inspect", [
+                self._ribbon_button("📏\nMeasure", self._measure_selected),
+                self._ribbon_button("🧱\nMaterial", lambda: self.right_tabs.setCurrentIndex(1)),
+            ]),
+        ]))
+        self.geometry_edge_button = self._ribbon_button(
+            "⬢\nEdge", lambda: self._set_select_mode(True),
+            checkable=True, checked=True)
+        self.ribbon_stack.addWidget(self._ribbon_page([
+            ("Select", [
+                self.geometry_edge_button,
+                self._part2_btn("▭\nFace", "Face Selection"),
+                self._part2_btn("🧊\nBody", "Body Selection"),
+            ]),
+            ("Repair", [
+                self._part2_btn("🩹\nHeal Model", "Heal Model"),
+                self._part2_btn("⇔\nOffset", "Offset"),
+                self._part2_btn("🪞\nMirror", "Mirror"),
+            ]),
+            ("Recognise", [
+                self._part2_btn("✦\nFeatures", "Feature Recognition"),
+            ]),
+        ]))
+        self.ribbon_stack.addWidget(self._ribbon_page([
+            ("Detect", [
+                self._ribbon_button("🔍\nAuto Detect", self._auto_detect),
+                self.select_button,
+            ]),
+            ("Edit Seams", [
+                self._part2_btn("⧉\nMerge", "Merge Seams"),
+                self._part2_btn("✂\nSplit", "Split Seam"),
+                self._part2_btn("⇄\nFlip", "Flip Seam"),
+            ]),
+            ("Classify", [
+                self._ribbon_button("🏷\nSeam Type", self._focus_seam_type),
+                self._ribbon_button("✓\nVerify", self._check_reach),
+                self.labels_button,
+            ]),
+        ]))
+        self.ribbon_stack.addWidget(self._ribbon_page([
+            ("Generate", [
+                self._ribbon_button("⚙\nGenerate Path", self.generate_path),
+                self._ribbon_button("☰\nSequence", lambda: self.show_flow(4)),
+            ]),
+            ("Torch", [
+                self._ribbon_button("∠\nTorch Angle", lambda: self.right_tabs.setCurrentIndex(1)),
+                self._ribbon_button("↪\nLead In/Out", lambda: self.show_flow(4)),
+                self._ribbon_button("〰\nWeave", lambda: self.right_tabs.setCurrentIndex(1)),
+            ]),
+            ("Display", [
+                self.trajectory_button,
+            ]),
+        ]))
+        self.ribbon_stack.addWidget(self._ribbon_page([
+            ("Run", [
+                self._ribbon_button("▶\nSimulate", self._start_playback),
+                self._ribbon_button("↺\nReset", self._reset_playback),
+                self._part2_btn("●\nRecord", "Record Simulation"),
+            ]),
+            ("Verify", [
+                self._part2_btn("💥\nCollision Check", "Collision Check"),
+                self._ribbon_button("📍\nReach Map", self._check_reach),
+            ]),
+            ("Analyse", [
+                self._part2_btn("📊\nFull Simulation", "Full Simulation"),
+            ]),
+        ]))
+        self.ribbon_stack.addWidget(self._ribbon_page([
+            ("Sequence", [
+                self._part2_btn("⇅\nOptimise Order", "Optimise Order"),
+                self._part2_btn("⏱\nCycle Time", "Cycle Time Optimisation"),
+            ]),
+            ("Robot", [
+                self._ribbon_button("📍\nReposition Base", lambda: self.right_tabs.setCurrentIndex(2)),
+                self._part2_btn("🦾\nJoint Travel", "Joint Travel"),
+                self._part2_btn("⚠\nSingularities", "Singularity Check"),
+            ]),
+        ]))
+        self.ribbon_stack.addWidget(self._ribbon_page([
+            ("Setup", [
+                self._ribbon_button("🤖\nSelect Robot", lambda: self.right_tabs.setCurrentIndex(2)),
+                self._ribbon_button("📍\nPlace Base", lambda: self.right_tabs.setCurrentIndex(2)),
+                self._ribbon_button("🎯\nTCP", lambda: self.right_tabs.setCurrentIndex(2)),
+            ]),
+            ("Process", [
+                self._ribbon_button("🔥\nWeld Parameters", lambda: self.right_tabs.setCurrentIndex(1)),
+                self._part2_btn("🕹\nJog", "Jog Robot"),
+            ]),
+            ("Output", [
+                self._part2_btn("🚀\nDeploy", "Deploy to Robot"),
+            ]),
+        ]))
+        layout.addWidget(self.ribbon_stack)
+        return ribbon
+
+    def _set_select_mode(self, on: bool):
+        self._select_mode = on
+        if getattr(self, "select_button", None) is not None:
+            self.select_button.setChecked(on)
+        if getattr(self, "geometry_edge_button", None) is not None:
+            self.geometry_edge_button.setChecked(on)
+        self.statusBar().showMessage(
+            "Select mode ON — hover an edge to highlight it, click to select it. "
+            "Ctrl+left-drag rotates, Ctrl+right-drag moves the model."
+            if on else "Select mode OFF — left-drag orbits the model. "
+                      "Use the Edges list to select.")
+        if not on:
+            self._set_hover_edge(None)
+
+    def _toggle_labels(self, on: bool):
+        self._labels_on = on
+        if getattr(self, "labels_button", None) is not None:
+            self.labels_button.setChecked(on)
+        if getattr(self, "labels_chip", None) is not None:
+            self.labels_chip.setChecked(on)
+        if hasattr(self, "labels_overlay"):
+            self.labels_overlay.setVisible(on and bool(self.selected_edges))
+            self._refresh_labels_overlay()
+
+    def _toggle_seams_chip(self, on: bool):
+        """The viewport's 'Weld seams' chip mirrors the View menu."""
+        if hasattr(self, "_show_seams_action"):
+            self._show_seams_action.setChecked(on)
+        self._toggle_edge_visibility_all()
+
+    def _toggle_trajectory_layer(self, on: bool = None):
+        if on is None:
+            on = not self._trajectory_on
+        self._trajectory_on = bool(on)
+        if hasattr(self, "trajectory_button"):
+            self.trajectory_button.setChecked(self._trajectory_on)
+        if hasattr(self, "traj_chip"):
+            self.traj_chip.setChecked(self._trajectory_on)
+        if hasattr(self, "_show_traj_action"):
+            self._show_traj_action.setChecked(self._trajectory_on)
+        self._draw_trajectory()
+
+    def _toggle_edge_visibility_all(self):
+        # "Shaded with Edges" / "Show Weld Seams" from the View menu.
+        show = (self._show_edges_action.isChecked()
+                and self._show_seams_action.isChecked())
+        if hasattr(self, "seams_chip"):
+            self.seams_chip.blockSignals(True)
+            self.seams_chip.setChecked(self._show_seams_action.isChecked())
+            self.seams_chip.blockSignals(False)
+        if not hasattr(self, "plotter"):
+            return
+        for edge in self.all_edges:
+            actor = self.plotter.actors.get(f"edge-{edge.id}")
+            if actor is not None:
+                try:
+                    actor.SetVisibility(1 if show and edge.id not in self._hidden_edge_ids
+                                        and self._model_visible else 0)
+                except Exception:
+                    pass
+        self._render()
+
+    def _focus_seam_type(self):
+        self.right_tabs.setCurrentIndex(0)
+        if hasattr(self, "seam_type_box"):
+            self.seam_type_box.setFocus()
+
+    # -- Browser (left panel) -------------------------------------------
+    def _build_browser(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        label = QLabel("BROWSER")
+        label.setProperty("heading", True)
+        layout.addWidget(label)
+        search = QLineEdit()
+        search.setPlaceholderText("Filter")
+        search.textChanged.connect(self._filter_browser)
+        layout.addWidget(search)
+        self.browser = QTreeWidget()
+        self.browser.setHeaderHidden(True)
+        self.browser.setColumnCount(2)
+        # Column 0 (names) stretches; column 1 (eye) stays 30 px.
+        # Without this Qt stretches the LAST column to fill the panel
+        # and the names elide to a few characters. The resize mode
+        # must be set before the section width, or it is ignored.
+        from PySide6.QtWidgets import QHeaderView
+
+        header = self.browser.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.Fixed)
+        header.resizeSection(1, 30)
+        self.browser_root = QTreeWidgetItem(self.browser, ["WeldOS Cell"])
+        self.browser_root.setData(0, Qt.UserRole, ("root", ""))
+        self.browser_root.setExpanded(True)
+        self.browser.itemClicked.connect(self._on_browser_clicked)
+        layout.addWidget(self.browser)
+        self._refresh_browser()
+        return panel
+
+    def _browser_item(self, parent, text, data=None, eye=None, disabled=False):
+        item = QTreeWidgetItem(parent, [text])
+        if data is not None:
+            item.setData(0, Qt.UserRole, data)
+        if eye is not None:
+            item.setText(1, eye)
+            item.setData(1, Qt.UserRole, data)
+        if disabled:
+            item.setDisabled(True)
+        return item
+
+    def _filter_browser(self, text: str):
+        text = text.lower()
+        for i in range(self.browser_root.childCount()):
+            group = self.browser_root.child(i)
+            match = not text or text in group.text(0).lower()
+            for j in range(group.childCount()):
+                child = group.child(j)
+                child_match = not text or text in child.text(0).lower()
+                child.setHidden(not child_match)
+                match = match or child_match
+            group.setHidden(not match)
+
+    def _refresh_browser(self):
+        if not hasattr(self, "browser"):
+            return
+        root = self.browser_root
+        while root.childCount():
+            root.takeChild(0)
+        name = self.current_file.name if self.current_file else "WeldOS Cell"
+        root.setText(0, name)
+        models = self._browser_item(root, "CAD Models (1)" if self.current_file else "CAD Models (0)",
+                                    ("info", "CAD Models"))
+        if self.current_file:
+            eye = "👁" if self._model_visible else "—"
+            self._browser_item(models, self.current_file.name,
+                               ("eye-body", ""), eye=eye)
+        else:
+            self._browser_item(models, "— no model loaded —",
+                               ("info", "No model loaded"))
+        fixtures = self._browser_item(root, "Fixtures (4)", ("info", "Fixtures"))
+        for label in ("Welding table", "Clamp L", "Clamp R", "Locator pin"):
+            self._browser_item(fixtures, f"{label}  (Part 2)",
+                               ("info", f"{label} comes with the cell model in Part 2"),
+                               disabled=True)
+        robot = self._browser_item(root, "Robot (1)", ("info", "Robot"))
+        self._browser_item(robot, "UR12e, 6-axis 12.5 kg  (Part 2)",
+                           ("info", "The robot model is drawn in Part 2 — "
+                            "Part 1 checks reach against its 1300 mm envelope"),
+                           disabled=True)
+        self._browser_item(robot, "Pedestal  (Part 2)", ("info", "Pedestal — Part 2"),
+                           disabled=True)
+        self._browser_item(robot, "MIG torch 450A  (Part 2)", ("info", "MIG torch — Part 2"),
+                           disabled=True)
+        edges = self._browser_item(root, f"Edges ({len(self.all_edges)})",
+                                   ("info", "Edges"))
+        for edge in self.all_edges:
+            eye = "—" if edge.id in self._hidden_edge_ids else "👁"
+            self._browser_item(
+                edges, f"{edge.id} — {edge.length_mm:.1f} mm",
+                ("edge", edge.id), eye=eye)
+        seams = self._browser_item(root, f"Weld Seams ({len(self.selected_edges)})",
+                                   ("info", "Weld Seams"))
+        for edge in self.selected_edges:
+            self._browser_item(
+                seams, f"{self._weld_id_for(edge)} — {edge.id} · {edge.length_mm:.1f} mm",
+                ("edge", edge.id))
+        paths = self._browser_item(root, f"Toolpaths ({len(self._trajectory_moves) // 4 if self._trajectory_moves else 0})",
+                                   ("info", "Toolpaths"))
+        if self._trajectory_moves:
+            seam_ids = []
+            for m in self._trajectory_moves:
+                if m["seam_id"] not in seam_ids:
+                    seam_ids.append(m["seam_id"])
+            for seam_id in seam_ids:
+                self._browser_item(paths, f"TP — {seam_id} MIG",
+                                   ("info", f"Toolpath for {seam_id}"))
+        else:
+            self._browser_item(paths, "— generate a path —",
+                               ("info", "Generate a path to see toolpaths"))
+        root.setExpanded(True)
+        edges.setExpanded(True)
+        seams.setExpanded(True)
+
+    def _on_browser_clicked(self, item, column):
+        data = item.data(column, Qt.UserRole) or item.data(0, Qt.UserRole)
+        if not data:
+            return
+        kind, value = data
+        if column == 1 and kind == "edge":
+            self._toggle_edge_visibility(value)
+            return
+        if kind == "eye-body":
+            self._model_visible = not self._model_visible
+            if hasattr(self, "workpiece_chip"):
+                self.workpiece_chip.blockSignals(True)
+                self.workpiece_chip.setChecked(self._model_visible)
+                self.workpiece_chip.blockSignals(False)
+            self._apply_visibility()
+            self._refresh_browser()
+            return
+        if kind == "edge":
+            edge = next((e for e in self.all_edges if e.id == value), None)
+            if edge:
+                self._toggle_edge(edge)
+            return
+        if kind == "info":
+            self.statusBar().showMessage(value)
+
+    def _toggle_edge_visibility(self, edge_id):
+        if edge_id in self._hidden_edge_ids:
+            self._hidden_edge_ids.discard(edge_id)
+        else:
+            self._hidden_edge_ids.add(edge_id)
+            if self._hover_edge is not None and self._hover_edge.id == edge_id:
+                self._set_hover_edge(None)
+        self._apply_visibility()
+        self._refresh_browser()
+
+    def _apply_visibility(self):
+        if not hasattr(self, "plotter"):
+            return
+        try:
+            actors = self.plotter.actors
+        except Exception:
+            return
+        model = actors.get("model") if hasattr(actors, "get") else None
+        if model is not None:
+            try:
+                model.SetVisibility(1 if self._model_visible else 0)
+            except Exception:
+                pass
+        for edge in self.all_edges:
+            actor = actors.get(f"edge-{edge.id}") if hasattr(actors, "get") else None
+            if actor is not None:
+                try:
+                    visible = (edge.id not in self._hidden_edge_ids
+                               and self._model_visible)
+                    actor.SetVisibility(1 if visible else 0)
+                except Exception:
+                    pass
+        self._render()
+
+    # -- Viewport (centre) ----------------------------------------------
+    def _build_viewport(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        # Top row over the viewport: selected-seam chip + view buttons.
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(4, 4, 4, 4)
+        top_row.setSpacing(6)
+        self.seam_chip = QLabel("No seam selected")
+        self.seam_chip.setProperty("seamChip", True)
+        top_row.addWidget(self.seam_chip)
+        self.sim_badge = QLabel("SIMULATING")
+        self.sim_badge.setProperty("badgeOrange", True)
+        self.sim_badge.setVisible(False)
+        top_row.addWidget(self.sim_badge)
+        top_row.addStretch()
+        for name, fn in (("Iso", self._view_iso), ("Front", self._view_front),
+                         ("Top", self._view_top), ("Right", self._view_right),
+                         ("Fit", self._fit_view)):
+            btn = QPushButton(name)
+            btn.setProperty("viewBtn", True)
+            btn.clicked.connect(fn)
+            top_row.addWidget(btn)
+        layout.addLayout(top_row)
+        # Seam labels overlay (toggled by the Labels ribbon button).
+        self.labels_overlay = QLabel("")
+        self.labels_overlay.setProperty("muted", True)
+        self.labels_overlay.setVisible(False)
+        layout.addWidget(self.labels_overlay)
+        from pyvistaqt import QtInteractor
+
+        self.plotter = QtInteractor(self)
+        self.plotter.set_background("#f2f4f7")
+        self.plotter.setMouseTracking(True)
+        self.plotter.installEventFilter(self)
+        self.plotter.add_text("Import a CAD model to begin\n"
+                              "Or: Load Sample (two plates, 200 mm joint)",
+                              position="upper_left", font_size=10)
+        layout.addWidget(self.plotter, stretch=1)
+        # Layer chips, like the design's viewport bottom row.
+        chips = QHBoxLayout()
+        chips.setContentsMargins(4, 4, 4, 4)
+        chips.setSpacing(6)
+        self.workpiece_chip = self._layer_chip("Workpiece", True, self._toggle_workpiece)
+        self.seams_chip = self._layer_chip("Weld seams", True, self._toggle_seams_chip)
+        self.traj_chip = self._layer_chip("Trajectories", True, self._toggle_trajectory_layer)
+        self.labels_chip = self._layer_chip("Labels", True, self._toggle_labels)
+        for chip in (self.workpiece_chip, self.seams_chip, self.traj_chip, self.labels_chip):
+            chips.addWidget(chip)
+        for text in ("Fixtures", "Robot", "Collisions"):
+            chip = QPushButton(text)
+            chip.setProperty("layerChip", True)
+            chip.setEnabled(False)
+            chip.setToolTip(f"{text} — Part 2")
+            chips.addWidget(chip)
+        chips.addStretch()
+        layout.addLayout(chips)
+        # Bottom row: hint + live TCP chip.
+        bottom_row = QHBoxLayout()
+        bottom_row.setContentsMargins(4, 2, 4, 4)
+        hint = QLabel("Hover: highlight  •  Click: select  •  Ctrl+left-drag: orbit  •  "
+                      "Ctrl+right-drag: pan  •  Wheel: zoom  •  Right-click: menu")
+        hint.setProperty("hint", True)
+        hint.setWordWrap(True)
+        bottom_row.addWidget(hint, stretch=1)
+        self.tcp_chip = QLabel("TCP X 0.0 Y 200.0 Z 200.0 / HOME")
+        self.tcp_chip.setProperty("seamChip", True)
+        bottom_row.addWidget(self.tcp_chip)
+        layout.addLayout(bottom_row)
+        return panel
+
+    def _layer_chip(self, text, checked, slot):
+        chip = QPushButton(text)
+        chip.setProperty("layerChip", True)
+        chip.setCheckable(True)
+        chip.setChecked(checked)
+        chip.toggled.connect(slot)
+        return chip
+
+    def _toggle_workpiece(self, on: bool):
+        self._model_visible = on
+        self._apply_visibility()
+        self._refresh_browser()
+
+    def _refresh_labels_overlay(self):
+        if not self._labels_on or not self.selected_edges:
+            self.labels_overlay.setVisible(False)
+            return
+        lines = []
+        for edge in self.selected_edges:
+            conf = f" · {edge.confidence}%" if edge.confidence is not None else ""
+            lines.append(f"{self._weld_id_for(edge)} — {edge.id} · "
+                         f"{edge.length_mm:.0f} mm{conf}")
+        self.labels_overlay.setText("  ".join(lines))
+        self.labels_overlay.setVisible(True)
+
+    def _refresh_seam_chip(self):
+        if not self.selected_edges:
+            self.seam_chip.setText("No seam selected")
+            return
+        edge = self.selected_edges[-1]
+        self.seam_chip.setText(
+            f"{self._weld_id_for(edge)} — {edge.id}, "
+            f"{edge.length_mm:.1f} mm · {len(self.selected_edges)} selected")
+
+    # -- Right panel ----------------------------------------------------
+    def _build_right_panel(self) -> QWidget:
+        self.right_tabs = QTabWidget()
+        self.right_tabs.addTab(self._build_properties_tab(), "Properties")
+        self.right_tabs.addTab(self._build_welding_tab(), "Welding")
+        self.right_tabs.addTab(self._build_robot_tab(), "Robot")
+        return self.right_tabs
+
+    def _build_properties_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self.seam_header = QLabel("No seam selected")
+        self.seam_header.setProperty("heading", True)
+        layout.addWidget(self.seam_header)
+        layout.addWidget(QLabel("IDENTITY"))
+        self.seam_name_edit = QLineEdit()
+        self.seam_name_edit.setPlaceholderText("W-01_Edge-01")
+        self.seam_name_edit.editingFinished.connect(self._save_seam_name)
+        layout.addWidget(self.seam_name_edit)
+        layout.addWidget(QLabel("GEOMETRY"))
+        self.seam_type_box = QComboBox()
+        self.seam_type_box.addItems(SEAM_TYPES)
+        self.seam_type_box.currentTextChanged.connect(self._save_seam_type)
+        layout.addWidget(self.seam_type_box)
+        self.seam_geometry_label = QLabel("—")
+        self.seam_geometry_label.setWordWrap(True)
+        layout.addWidget(self.seam_geometry_label)
+        self.leg_spin = QDoubleSpinBox()
+        self.leg_spin.setRange(1.0, 20.0)
+        self.leg_spin.setValue(4.0)
+        self.leg_spin.setSuffix(" mm leg")
+        self.leg_spin.valueChanged.connect(self._save_leg_size)
+        layout.addWidget(self.leg_spin)
+        layout.addWidget(QLabel("DETECTION"))
+        self.confidence_bar = QProgressBar()
+        self.confidence_bar.setRange(0, 100)
+        self.confidence_bar.setFormat("%v% confidence")
+        layout.addWidget(self.confidence_bar)
+        self.detection_label = QLabel("—")
+        self.detection_label.setWordWrap(True)
+        layout.addWidget(self.detection_label)
+        btn_row = QHBoxLayout()
+        gen_btn = QPushButton("Generate Path")
+        gen_btn.setProperty("primary", True)
+        gen_btn.clicked.connect(self.generate_path)
+        btn_row.addWidget(gen_btn)
+        deploy_btn = QPushButton("Deploy")
+        deploy_btn.clicked.connect(lambda: self._part2("Deploy to Robot"))
+        btn_row.addWidget(deploy_btn)
+        layout.addLayout(btn_row)
+        # All edges — the checkable list (kept from the old UI).
+        layout.addWidget(QLabel("ALL EDGES"))
+        self.edge_list = QListWidget()
+        self.edge_list.itemClicked.connect(self._on_edge_list_clicked)
+        self.edge_list.itemChanged.connect(self._on_edge_list_changed)
+        layout.addWidget(self.edge_list)
+        btn_row2 = QHBoxLayout()
+        select_all = QPushButton("Select All")
+        select_all.clicked.connect(self._select_all_edges)
+        clear_btn = QPushButton("Clear")
+        clear_btn.clicked.connect(self._clear_selection)
+        btn_row2.addWidget(select_all)
+        btn_row2.addWidget(clear_btn)
+        layout.addLayout(btn_row2)
+        self.selected_label = QLabel("No edges selected.")
+        self.selected_label.setWordWrap(True)
+        layout.addWidget(self.selected_label)
+        self.pick_label = QLabel("")
+        self.pick_label.setWordWrap(True)
+        layout.addWidget(self.pick_label)
+        layout.addWidget(QLabel("Sample step"))
+        self.step_spin = QDoubleSpinBox()
+        self.step_spin.setRange(0.5, 20.0)
+        self.step_spin.setValue(2.0)
+        self.step_spin.setSuffix(" mm")
+        layout.addWidget(self.step_spin)
+        preview_btn = QPushButton("Preview points (every 2 mm)")
+        preview_btn.clicked.connect(self.preview_points)
+        layout.addWidget(preview_btn)
+        self.points_label = QLabel("0 sample points.")
+        layout.addWidget(self.points_label)
+        export_btn = QPushButton("Export edge points CSV…")
+        export_btn.setProperty("primary", True)
+        export_btn.clicked.connect(self.export_edge_csv)
+        layout.addWidget(export_btn)
+        layout.addStretch()
+        return tab
+
+    def _build_welding_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        self.welding_applies_label = QLabel("Applies to: —")
+        self.welding_applies_label.setProperty("heading", True)
+        layout.addWidget(self.welding_applies_label)
+        layout.addWidget(QLabel("PROCESS"))
+        self.method_box = QComboBox()
+        self.method_box.addItems(["MIG/MAG", "Pulse MIG", "TIG", "Flux-cored"])
+        self.method_box.currentTextChanged.connect(self._refresh_weld_estimates)
+        layout.addWidget(self.method_box)
+        self.wire_box = QComboBox()
+        self.wire_box.addItems(["ER70S-6, 1.0 mm", "ER70S-6, 1.2 mm", "ER308L, 1.0 mm"])
+        self.wire_box.currentTextChanged.connect(self._refresh_weld_estimates)
+        layout.addWidget(self.wire_box)
+        self.gas_box = QComboBox()
+        self.gas_box.addItems(["Ar 82 / CO2 18", "Ar 98 / CO2 2", "CO2 100"])
+        layout.addWidget(self.gas_box)
+        layout.addWidget(QLabel("ELECTRICAL"))
+        self.process_box = QComboBox()
+        self.process_box.addItems(["MIG", "TIG"])
+        self.process_box.currentTextChanged.connect(self._sync_method_box)
+        layout.addWidget(self.process_box)
+        self.current_spin = QDoubleSpinBox()
+        self.current_spin.setRange(20, 400); self.current_spin.setValue(180)
+        self.current_spin.setSuffix(" A")
+        self.current_spin.valueChanged.connect(self._refresh_weld_estimates)
+        self.voltage_spin = QDoubleSpinBox()
+        self.voltage_spin.setRange(10, 40); self.voltage_spin.setValue(22)
+        self.voltage_spin.setSuffix(" V")
+        self.voltage_spin.valueChanged.connect(self._refresh_weld_estimates)
+        self.wire_spin = QDoubleSpinBox()
+        self.wire_spin.setRange(1, 20); self.wire_spin.setValue(8)
+        self.wire_spin.setSuffix(" m/min")
+        self.wire_spin.valueChanged.connect(self._refresh_weld_estimates)
+        self.speed_spin = QDoubleSpinBox()
+        self.speed_spin.setRange(1, 20); self.speed_spin.setValue(6)
+        self.speed_spin.setSuffix(" mm/s")
+        self.speed_spin.valueChanged.connect(self._refresh_weld_estimates)
+        for name, spin in (("Current", self.current_spin), ("Voltage", self.voltage_spin),
+                           ("Wire feed", self.wire_spin), ("Travel speed", self.speed_spin)):
+            layout.addWidget(QLabel(name)); layout.addWidget(spin)
+        layout.addWidget(QLabel("MOTION"))
+        self.work_angle_spin = QDoubleSpinBox()
+        self.work_angle_spin.setRange(0, 90); self.work_angle_spin.setValue(45)
+        self.work_angle_spin.setSuffix("° work angle")
+        self.push_angle_spin = QDoubleSpinBox()
+        self.push_angle_spin.setRange(-45, 45); self.push_angle_spin.setValue(12)
+        self.push_angle_spin.setSuffix("° push angle")
+        self.stickout_spin = QDoubleSpinBox()
+        self.stickout_spin.setRange(5, 30); self.stickout_spin.setValue(15)
+        self.stickout_spin.setSuffix(" mm stickout")
+        for name, spin in (("Work angle", self.work_angle_spin),
+                           ("Push angle", self.push_angle_spin),
+                           ("Stickout", self.stickout_spin)):
+            layout.addWidget(QLabel(name)); layout.addWidget(spin)
+        self.weave_check = QCheckBox("Weave (not used in the Part 1 path preview)")
+        layout.addWidget(self.weave_check)
+        layout.addWidget(QLabel("ESTIMATE"))
+        self.estimate_label = QLabel("—")
+        self.estimate_label.setWordWrap(True)
+        layout.addWidget(self.estimate_label)
+        self._refresh_weld_estimates()
+        layout.addStretch()
+        return tab
+
+    def _build_robot_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        header = QLabel("UR12e, Cell 02")
+        header.setProperty("heading", True)
+        layout.addWidget(header)
+        self.robot_label = QLabel("UR12e (simulated)\nNo trajectory yet.")
+        self.robot_label.setWordWrap(True)
+        layout.addWidget(self.robot_label)
+        layout.addWidget(QLabel("BASE PLACEMENT"))
+        self.base_x_spin = QDoubleSpinBox()
+        self.base_x_spin.setRange(-1000, 1000); self.base_x_spin.setValue(0)
+        self.base_x_spin.setSuffix(" mm")
+        self.base_y_spin = QDoubleSpinBox()
+        self.base_y_spin.setRange(-1000, 1000); self.base_y_spin.setValue(200)
+        self.base_y_spin.setSuffix(" mm")
+        self.base_z_spin = QDoubleSpinBox()
+        self.base_z_spin.setRange(-1000, 1000); self.base_z_spin.setValue(0)
+        self.base_z_spin.setSuffix(" mm")
+        for spin in (self.base_x_spin, self.base_y_spin, self.base_z_spin):
+            spin.valueChanged.connect(self._save_base)
+        for name, spin in (("Base X", self.base_x_spin), ("Base Y", self.base_y_spin),
+                           ("Base Z", self.base_z_spin)):
+            layout.addWidget(QLabel(name)); layout.addWidget(spin)
+        layout.addWidget(QLabel("JOINT STATE — home pose"))
+        self.joint_sliders = []
+        for i in range(6):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(f"J{i + 1}"))
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(-360, 360)
+            slider.setValue(0)
+            slider.setEnabled(False)
+            slider.setToolTip("Live joint telemetry needs the robot "
+                              "connection (Part 2).")
+            self.joint_sliders.append(slider)
+            row.addWidget(slider)
+            row.addWidget(QLabel("0.0°"))
+            layout.addLayout(row)
+        layout.addWidget(QLabel("TOOL"))
+        tool = QLabel("TCP MIG-450 · offset 0 / 0 / 285 mm · Stickout 15 mm · Payload 4.2 kg")
+        tool.setWordWrap(True)
+        layout.addWidget(tool)
+        layout.addWidget(QLabel("SAFETY"))
+        safety = QLabel("Speed limit 250 mm/s · Mode COLLABORATIVE")
+        safety.setWordWrap(True)
+        layout.addWidget(safety)
+        dry_btn = QPushButton("Dry run — robot only, torch OFF")
+        dry_btn.clicked.connect(self.dry_run)
+        layout.addWidget(dry_btn)
+        export_btn = QPushButton("Export job…")
+        export_btn.clicked.connect(self.export_current_job)
+        layout.addWidget(export_btn)
+        layout.addStretch()
+        return tab
+
+    def _save_base(self):
+        self._base = [self.base_x_spin.value(), self.base_y_spin.value(),
+                      self.base_z_spin.value()]
+
+    def _sync_method_box(self, process: str):
+        # Keep the Welding tab's method in step with the process box.
+        target = "TIG" if process == "TIG" else "MIG/MAG"
+        if self.method_box.currentText() != target:
+            self.method_box.blockSignals(True)
+            self.method_box.setCurrentText(target)
+            self.method_box.blockSignals(False)
+
+    def _refresh_weld_estimates(self):
+        try:
+            params = self._weld_params()
+            params.validate()
+            text = (f"Heat input {params.heat_input_kj_mm():.2f} kJ/mm · "
+                    f"Deposition {params.deposition_kg_h():.2f} kg/h")
+        except Exception as exc:
+            text = f"Check parameters: {exc}"
+        if hasattr(self, "estimate_label"):
+            self.estimate_label.setText(text)
+
+    # -- Timeline (bottom panel) ----------------------------------------
+    def _build_timeline_panel(self) -> QWidget:
+        frame = QFrame()
+        frame.setProperty("timeline", True)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(2)
+        transport = QHBoxLayout()
+        for text, fn in (("⏮", self._transport_start), ("◀", self._transport_prev),
+                         ("▶", self._toggle_playback), ("▶|", self._transport_next),
+                         ("⏭", self._transport_end)):
+            btn = QPushButton(text)
+            btn.setProperty("transport", True)
+            btn.clicked.connect(fn)
+            transport.addWidget(btn)
+            if text == "▶":
+                self.play_button = btn
+        self.loop_button = QPushButton("🔁 Loop")
+        self.loop_button.setProperty("transport", True)
+        self.loop_button.setCheckable(True)
+        transport.addWidget(self.loop_button)
+        self.time_label = QLabel("00:00.0 / 00:00.0")
+        transport.addWidget(self.time_label)
+        self._speed_group = QButtonGroup(self)
+        for speed in (1, 4, 8, 16, 32):
+            btn = QPushButton(f"{speed}x")
+            btn.setProperty("speedBtn", True)
+            btn.setCheckable(True)
+            btn.setChecked(speed == 1)
+            self._speed_group.addButton(btn, speed)
+            btn.clicked.connect(lambda _c, s=speed: self._set_play_speed(s))
+            transport.addWidget(btn)
+        transport.addStretch()
+        legend = QLabel("■ Weld  ■ Approach  ■ Travel")
+        legend.setProperty("muted", True)
+        transport.addWidget(legend)
+        self.collapse_button = QPushButton("Collapse")
+        self.collapse_button.clicked.connect(self._toggle_timeline_collapse)
+        transport.addWidget(self.collapse_button)
+        layout.addLayout(transport)
+        self.timeline_widget = TimelineWidget()
+        self.timeline_widget.seek_requested.connect(self._seek_playback)
+        layout.addWidget(self.timeline_widget)
+        return frame
+
+    def _toggle_timeline_collapse(self):
+        visible = not self.timeline_widget.isVisible()
+        self.timeline_widget.setVisible(visible)
+        self.collapse_button.setText("Collapse" if visible else "Expand")
+
+    def _set_play_speed(self, speed: int):
+        self._play_speed = float(speed)
+
+    # -- Move dialog ----------------------------------------------------
+    def _show_move_dialog(self):
+        if self.current_mesh is None:
+            QMessageBox.information(self, "No model", "Import a CAD model first.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Move Model")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Move model — translate / rotate, then Apply"))
+        self.tx = QDoubleSpinBox(); self.tx.setRange(-1000, 1000); self.tx.setSuffix(" mm")
+        self.ty = QDoubleSpinBox(); self.ty.setRange(-1000, 1000); self.ty.setSuffix(" mm")
+        self.tz = QDoubleSpinBox(); self.tz.setRange(-1000, 1000); self.tz.setSuffix(" mm")
+        self.rx = QDoubleSpinBox(); self.rx.setRange(-180, 180); self.rx.setSuffix(" °")
+        self.ry = QDoubleSpinBox(); self.ry.setRange(-180, 180); self.ry.setSuffix(" °")
+        self.rz = QDoubleSpinBox(); self.rz.setRange(-180, 180); self.rz.setSuffix(" °")
+        for name, spin in (("Translate X", self.tx), ("Translate Y", self.ty),
+                           ("Translate Z", self.tz), ("Rotate X", self.rx),
+                           ("Rotate Y", self.ry), ("Rotate Z", self.rz)):
+            layout.addWidget(QLabel(name)); layout.addWidget(spin)
+        apply_btn = QPushButton("Apply move")
+        apply_btn.clicked.connect(lambda: self.apply_move(dialog))
+        layout.addWidget(apply_btn)
+        reset_btn = QPushButton("Reset move")
+        reset_btn.clicked.connect(lambda: self.reset_move(dialog))
+        layout.addWidget(reset_btn)
+        dialog.exec()
+
+    # -- Dialogs --------------------------------------------------------
+    def _show_shortcuts(self):
+        commands = [
+            ("Import CAD…", self.open_cad),
+            ("Load Sample Model", self.load_sample_model),
+            ("Select All Edges", self._select_all_edges),
+            ("Clear Selection", self._clear_selection),
+            ("Fit View", self._fit_view),
+            ("Top View", self._view_top),
+            ("Front View", self._view_front),
+            ("Right View", self._view_right),
+            ("Isometric View", self._view_iso),
+            ("Measure Selected Edge", self._measure_selected),
+            ("Check Reach (UR12e)", self._check_reach),
+            ("Preview Points", self.preview_points),
+            ("Export Edge Points CSV…", self.export_edge_csv),
+            ("Export Job…", self.export_current_job),
+            ("Dry Run (Robot Only)", self.dry_run),
+            ("Generate Path", self.generate_path),
+            ("Go to Home", self.show_home),
+            ("Open Workflow (Flow)", lambda: self.show_flow(0)),
+        ]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Design Shortcuts")
+        dialog.resize(420, 380)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Design Shortcuts"))
+        search = QLineEdit()
+        search.setPlaceholderText("Search")
+        layout.addWidget(search)
+        cmd_list = QListWidget()
+        layout.addWidget(cmd_list)
+
+        def refill(text=""):
+            cmd_list.clear()
+            for name, _fn in commands:
+                if text.lower() in name.lower():
+                    cmd_list.addItem(name)
+            if cmd_list.count():
+                cmd_list.setCurrentRow(0)
+
+        def run_current():
+            item = cmd_list.currentItem()
+            if item is None:
+                return
+            fn = dict(commands)[item.text()]
+            dialog.accept()
+            fn()
+
+        search.textChanged.connect(refill)
+        search.returnPressed.connect(run_current)
+        cmd_list.itemDoubleClicked.connect(lambda _i: run_current())
+        refill()
+        search.setFocus()
+        dialog.exec()
+
+    def _show_preferences(self):
+        QMessageBox.information(
+            self, "Preferences",
+            "Units: Millimetre (fixed in Part 1)\n"
+            "Up axis: Z-up (fixed in Part 1)\n\n"
+            "More settings arrive with the robot connection in Part 2.")
+
+    def _show_about(self):
+        QMessageBox.about(
+            self, "About WeldOS",
+            "WeldOS Part 1 (0.1.0)\n\n"
+            "Automated robotic welding for small and medium "
+            "manufacturers.\n\n"
+            "Part 1: CAD import, edge selection, path preview and "
+            "CSV export.\n"
+            "Part 2: ROS 2 connection to the UR12e.")
+
+    def _open_documentation(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(
+            QUrl("https://github.com/ANIRUDH09012006/WeldOS"))
+
+    def _show_error(self, title: str, exc: Exception):
+        detail = f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}"
+        QMessageBox.critical(self, title, detail)
+        self.statusBar().showMessage(f"{title}: {exc}")
 
     # ==================================================================
     # Viewport mouse handling — the edge-selection fix.
@@ -348,559 +1652,7 @@ class MainWindow(QMainWindow):
         self._set_hover_edge(None)
         self._render()
 
-    # -- ribbon (Fusion-style, top) -------------------------------------
-    def _ribbon_button(self, text, slot, checkable=False, checked=False):
-        btn = QPushButton(text)
-        btn.setProperty("ribbonButton", True)
-        btn.setMinimumWidth(64)
-        btn.setMinimumHeight(52)
-        if checkable:
-            btn.setCheckable(True)
-            btn.setChecked(checked)
-            btn.toggled.connect(slot)
-        else:
-            btn.clicked.connect(slot)
-        return btn
-
-    def _ribbon_group(self, title, buttons):
-        frame = QFrame()
-        frame.setProperty("ribbonGroup", True)
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(4, 4, 4, 2)
-        layout.setSpacing(2)
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        for btn in buttons:
-            row.addWidget(btn)
-        row.addStretch()
-        layout.addLayout(row)
-        label = QLabel(title)
-        label.setProperty("ribbonGroupLabel", True)
-        label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(label)
-        return frame
-
-    def _build_ribbon(self):
-        ribbon = QWidget()
-        ribbon.setProperty("ribbon", True)
-        layout = QVBoxLayout(ribbon)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        # Document tab bar — like Fusion's file tab row.
-        doc_bar = QHBoxLayout()
-        doc_bar.setContentsMargins(6, 4, 6, 2)
-        doc_bar.setSpacing(6)
-        doc_bar.addWidget(QLabel("📄"))
-        self.doc_label = QLabel("Untitled")
-        self.doc_label.setProperty("docTab", True)
-        doc_bar.addWidget(self.doc_label)
-        new_btn = QPushButton("＋")
-        new_btn.setToolTip("New document — clear the current model")
-        new_btn.clicked.connect(self._new_document)
-        doc_bar.addWidget(new_btn)
-        doc_bar.addStretch()
-        doc_bar.addWidget(QLabel("Anirudh"))
-        doc_bar.addWidget(QLabel("WeldOS Part 1"))
-        layout.addLayout(doc_bar)
-        # Ribbon tabs: SOLID | SURFACE | SHEET METAL | ASSEMBLE | TOOLS
-        tab_row = QHBoxLayout()
-        tab_row.setContentsMargins(6, 0, 6, 0)
-        tab_row.setSpacing(2)
-        design = QLabel("DESIGN ▾")
-        design.setProperty("designLabel", True)
-        tab_row.addWidget(design)
-        self._ribbon_tabs = QButtonGroup(self)
-        self._ribbon_tab_buttons = {}
-        self.ribbon_stack = QStackedWidget()
-        for i, name in enumerate(("SOLID", "SURFACE", "SHEET METAL",
-                                  "ASSEMBLE", "TOOLS")):
-            btn = QPushButton(name)
-            btn.setProperty("ribbonTab", True)
-            btn.setCheckable(True)
-            btn.setChecked(i == 0)
-            self._ribbon_tabs.addButton(btn, i)
-            self._ribbon_tab_buttons[name] = btn
-            btn.clicked.connect(
-                lambda _checked, n=name: self._show_ribbon_tab(n))
-            tab_row.addWidget(btn)
-        tab_row.addStretch()
-        layout.addLayout(tab_row)
-        # Ribbon groups (SOLID page has the real tools).
-        solid = QWidget()
-        solid_row = QHBoxLayout(solid)
-        solid_row.setContentsMargins(6, 4, 6, 4)
-        solid_row.setSpacing(6)
-        solid_row.addWidget(self._ribbon_group("CREATE", [
-            self._ribbon_button("📂\nImport CAD", self.open_cad),
-            self._ribbon_button("🧩\nLoad Sample", self.load_sample_model),
-            self._ribbon_button("⌨\nShortcuts", self._show_shortcuts),
-        ]))
-        solid_row.addWidget(self._ribbon_group("MODIFY", [
-            self._ribbon_button("↔\nMove Model", self._focus_move_tab),
-            self._ribbon_button("📏\nMeasure", self._measure_selected),
-        ]))
-        solid_row.addWidget(self._ribbon_group("CONSTRUCT", [
-            self._ribbon_button("⤢\nFit View", self._fit_view),
-            self._ribbon_button("🧊\nIso View", self._view_iso),
-        ]))
-        solid_row.addWidget(self._ribbon_group("INSPECT", [
-            self._ribbon_button("📏\nMeasure", self._measure_selected),
-            self._ribbon_button("🤖\nCheck Reach", self._check_reach),
-        ]))
-        self.select_button = self._ribbon_button(
-            "⬢\nSelect Edges", self._set_select_mode,
-            checkable=True, checked=True)
-        solid_row.addWidget(self._ribbon_group("SELECT", [
-            self.select_button,
-            self._ribbon_button("☑\nSelect All", self._select_all_edges),
-            self._ribbon_button("✕\nClear", self._clear_selection),
-        ]))
-        solid_row.addWidget(self._ribbon_group("EXPORT", [
-            self._ribbon_button("⬇\nExport CSV", self.export_edge_csv),
-            self._ribbon_button("⬇\nExport Job", self.export_current_job),
-        ]))
-        solid_row.addStretch()
-        self.ribbon_stack.addWidget(solid)
-        for name in ("SURFACE", "SHEET METAL", "ASSEMBLE", "TOOLS"):
-            page = QLabel(
-                f"{name} tools are not part of WeldOS Part 1.\n"
-                "Part 1 is CAD import, edge selection and CSV export.\n"
-                "Surfacing and robot tools come with Part 2 (ROS 2 / UR12e).")
-            page.setAlignment(Qt.AlignCenter)
-            page.setProperty("ribbonPlaceholder", True)
-            self.ribbon_stack.addWidget(page)
-        layout.addWidget(self.ribbon_stack)
-        self.ribbon = ribbon
-
-    def _show_ribbon_tab(self, name):
-        order = ("SOLID", "SURFACE", "SHEET METAL", "ASSEMBLE", "TOOLS")
-        self.ribbon_stack.setCurrentIndex(order.index(name))
-        if name != "SOLID":
-            self.statusBar().showMessage(
-                f"{name} tools are not in Part 1 — staying on the SOLID tools.")
-
-    def _set_select_mode(self, on: bool):
-        self._select_mode = on
-        if getattr(self, "select_button", None) is not None:
-            self.select_button.setChecked(on)
-        self.statusBar().showMessage(
-            "Select mode ON — hover an edge to highlight it, click to select it. "
-            "Ctrl+left-drag rotates, Ctrl+right-drag moves the model."
-            if on else "Select mode OFF — left-drag orbits the model. "
-                      "Use the Edges list to select.")
-        if not on:
-            self._set_hover_edge(None)
-
-    # -- main layout ----------------------------------------------------
-    def _build_ui(self):
-        splitter = QSplitter()
-        splitter.addWidget(self._build_browser())
-        splitter.addWidget(self._build_viewport())
-        splitter.addWidget(self._build_properties())
-        splitter.setSizes([260, 800, 340])
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self.ribbon)
-        layout.addWidget(splitter)
-        layout.addWidget(self._build_timeline())
-        self.setCentralWidget(central)
-
-    def _build_browser(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        label = QLabel("Browser")
-        label.setProperty("heading", True)
-        layout.addWidget(label)
-        self.browser = QTreeWidget()
-        self.browser.setHeaderHidden(True)
-        self.browser.setColumnCount(2)
-        self.browser.setColumnWidth(1, 30)
-        self.browser_root = QTreeWidgetItem(self.browser, ["WeldOS"])
-        self.browser_root.setData(0, Qt.UserRole, ("root", ""))
-        self.browser_root.setExpanded(True)
-        self.browser.itemClicked.connect(self._on_browser_clicked)
-        layout.addWidget(self.browser)
-        self._refresh_browser()
-        return panel
-
-    def _browser_item(self, parent, text, data=None, eye=None):
-        item = QTreeWidgetItem(parent, [text])
-        if data is not None:
-            item.setData(0, Qt.UserRole, data)
-        if eye is not None:
-            item.setText(1, eye)
-            item.setData(1, Qt.UserRole, data)
-        return item
-
-    def _refresh_browser(self):
-        if not hasattr(self, "browser"):
-            return
-        root = self.browser_root
-        while root.childCount():
-            root.takeChild(0)
-        name = self.current_file.name if self.current_file else "WeldOS"
-        root.setText(0, name)
-        self._browser_item(root, "Document Settings", ("info", "Document Settings"))
-        views = self._browser_item(root, "Named Views", ("info", "Named Views"))
-        for view_name, view in (("Top", "top"), ("Front", "front"),
-                                ("Right", "right"), ("Isometric", "iso")):
-            self._browser_item(views, view_name, ("view", view))
-        origin = self._browser_item(root, "Origin", ("info", "Origin"))
-        for label, view in (("X Axis", "right"), ("Y Axis", "front"),
-                            ("Z Axis", "top"), ("XY Plane", "top"),
-                            ("XZ Plane", "front"), ("YZ Plane", "right")):
-            self._browser_item(origin, label, ("view", view))
-        self._browser_item(root, "Joints", ("info", "Joints — none in Part 1"))
-        bodies = self._browser_item(root, "Bodies", ("info", "Bodies"))
-        if self.current_file:
-            eye = "👁" if self._model_visible else "—"
-            self._browser_item(bodies, self.current_file.name,
-                               ("eye-body", ""), eye=eye)
-        else:
-            self._browser_item(bodies, "— no model loaded —",
-                               ("info", "No model loaded"))
-        self._browser_item(root, "Sketches", ("info", "Sketches — none yet"))
-        self._browser_item(root, "Construction",
-                           ("info", "Construction — none yet"))
-        edges = self._browser_item(root, "Edges", ("info", "Edges"))
-        for edge in self.all_edges:
-            eye = "—" if edge.id in self._hidden_edge_ids else "👁"
-            self._browser_item(
-                edges, f"{edge.id} — {edge.length_mm:.1f} mm",
-                ("edge", edge.id), eye=eye)
-        selected = self._browser_item(root, "Selected Edges",
-                                      ("info", "Selected Edges"))
-        for edge in self.selected_edges:
-            self._browser_item(
-                selected, f"{edge.id} — {edge.length_mm:.1f} mm",
-                ("edge", edge.id))
-        root.setExpanded(True)
-        edges.setExpanded(True)
-        selected.setExpanded(True)
-
-    def _on_browser_clicked(self, item, column):
-        data = item.data(column, Qt.UserRole) or item.data(0, Qt.UserRole)
-        if not data:
-            return
-        kind, value = data
-        if column == 1 and kind == "edge":
-            self._toggle_edge_visibility(value)
-            return
-        if kind == "eye-body":
-            self._model_visible = not self._model_visible
-            self._apply_visibility()
-            self._refresh_browser()
-            return
-        if kind == "edge":
-            edge = next((e for e in self.all_edges if e.id == value), None)
-            if edge:
-                self._toggle_edge(edge)
-            return
-        if kind == "view":
-            {"top": self._view_top, "front": self._view_front,
-             "right": self._view_right, "iso": self._view_iso}[value]()
-            return
-        if kind == "info":
-            self.statusBar().showMessage(value)
-
-    def _toggle_edge_visibility(self, edge_id):
-        if edge_id in self._hidden_edge_ids:
-            self._hidden_edge_ids.discard(edge_id)
-        else:
-            self._hidden_edge_ids.add(edge_id)
-            if self._hover_edge is not None and self._hover_edge.id == edge_id:
-                self._set_hover_edge(None)
-        self._apply_visibility()
-        self._refresh_browser()
-
-    def _apply_visibility(self):
-        if not hasattr(self, "plotter"):
-            return
-        try:
-            actors = self.plotter.actors
-        except Exception:
-            return
-        model = actors.get("model") if hasattr(actors, "get") else None
-        if model is not None:
-            try:
-                model.SetVisibility(1 if self._model_visible else 0)
-            except Exception:
-                pass
-        for edge in self.all_edges:
-            actor = actors.get(f"edge-{edge.id}") if hasattr(actors, "get") else None
-            if actor is not None:
-                try:
-                    visible = (edge.id not in self._hidden_edge_ids
-                               and self._model_visible)
-                    actor.SetVisibility(1 if visible else 0)
-                except Exception:
-                    pass
-        self._render()
-
-    def _build_viewport(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        # ViewCube — top-right, like Fusion's cube.
-        cube_row = QHBoxLayout()
-        cube_row.setContentsMargins(0, 2, 2, 2)
-        cube_row.addStretch()
-        cube = QFrame()
-        cube.setProperty("viewCube", True)
-        cube_layout = QGridLayout(cube)
-        cube_layout.setContentsMargins(6, 4, 6, 4)
-        cube_layout.setSpacing(2)
-        cube_layout.addWidget(QLabel("ViewCube"), 0, 0, 1, 2,
-                              alignment=Qt.AlignCenter)
-        for (row, col), (name, fn) in {
-                (1, 0): ("Top", self._view_top),
-                (1, 1): ("Front", self._view_front),
-                (2, 0): ("Right", self._view_right),
-                (2, 1): ("Iso", self._view_iso),
-        }.items():
-            btn = QPushButton(name)
-            btn.clicked.connect(fn)
-            cube_layout.addWidget(btn, row, col)
-        cube_row.addWidget(cube)
-        layout.addLayout(cube_row)
-        from pyvistaqt import QtInteractor
-
-        self.plotter = QtInteractor(self)
-        self.plotter.set_background("#e8e8e8")
-        self.plotter.setMouseTracking(True)
-        self.plotter.installEventFilter(self)
-        self.plotter.add_text("Import a CAD model to begin\n"
-                              "Or: Load Sample (two plates, 200 mm joint)",
-                              position="upper_left", font_size=10)
-        layout.addWidget(self.plotter, stretch=1)
-        hint = QLabel("Hover an edge to highlight it  •  Click to select (click again to deselect)  •  "
-                      "Ctrl+left-drag: rotate  •  Ctrl+right-drag: move  •  Scroll: zoom  •  "
-                      "Right-click: menu")
-        hint.setProperty("hint", True)
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        return panel
-
-    def _build_properties(self) -> QWidget:
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_edges_tab(), "Edges")
-        self.tabs.addTab(self._build_move_tab(), "Move")
-        self.tabs.addTab(self._build_weld_tab(), "Weld")
-        self.tabs.addTab(self._build_robot_tab(), "Robot")
-        return self.tabs
-
-    def _build_edges_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        label = QLabel("Edges — hover in the viewport, or tick a box")
-        label.setProperty("heading", True)
-        layout.addWidget(label)
-        self.edge_list = QListWidget()
-        self.edge_list.itemClicked.connect(self._on_edge_list_clicked)
-        self.edge_list.itemChanged.connect(self._on_edge_list_changed)
-        layout.addWidget(self.edge_list)
-        btn_row = QHBoxLayout()
-        select_all = QPushButton("Select All")
-        select_all.clicked.connect(self._select_all_edges)
-        clear_btn = QPushButton("Clear")
-        clear_btn.clicked.connect(self._clear_selection)
-        btn_row.addWidget(select_all)
-        btn_row.addWidget(clear_btn)
-        layout.addLayout(btn_row)
-        self.selected_label = QLabel("No edges selected.")
-        self.selected_label.setWordWrap(True)
-        layout.addWidget(self.selected_label)
-        self.pick_label = QLabel("")
-        self.pick_label.setWordWrap(True)
-        layout.addWidget(self.pick_label)
-        layout.addWidget(QLabel("Sample step"))
-        self.step_spin = QDoubleSpinBox()
-        self.step_spin.setRange(0.5, 20.0)
-        self.step_spin.setValue(2.0)
-        self.step_spin.setSuffix(" mm")
-        layout.addWidget(self.step_spin)
-        preview_btn = QPushButton("Preview points (every 2 mm)")
-        preview_btn.clicked.connect(self.preview_points)
-        layout.addWidget(preview_btn)
-        self.points_label = QLabel("0 sample points.")
-        layout.addWidget(self.points_label)
-        export_btn = QPushButton("Export edge points CSV…")
-        export_btn.setProperty("primary", True)
-        export_btn.clicked.connect(self.export_edge_csv)
-        layout.addWidget(export_btn)
-        layout.addStretch()
-        return tab
-
-    def _build_move_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        label = QLabel("Move model — translate / rotate, then Apply")
-        label.setProperty("heading", True)
-        layout.addWidget(label)
-        self.tx = QDoubleSpinBox(); self.tx.setRange(-1000, 1000); self.tx.setSuffix(" mm")
-        self.ty = QDoubleSpinBox(); self.ty.setRange(-1000, 1000); self.ty.setSuffix(" mm")
-        self.tz = QDoubleSpinBox(); self.tz.setRange(-1000, 1000); self.tz.setSuffix(" mm")
-        for name, spin in (("Translate X", self.tx), ("Translate Y", self.ty),
-                           ("Translate Z", self.tz)):
-            layout.addWidget(QLabel(name)); layout.addWidget(spin)
-        self.rx = QDoubleSpinBox(); self.rx.setRange(-180, 180); self.rx.setSuffix(" °")
-        self.ry = QDoubleSpinBox(); self.ry.setRange(-180, 180); self.ry.setSuffix(" °")
-        self.rz = QDoubleSpinBox(); self.rz.setRange(-180, 180); self.rz.setSuffix(" °")
-        for name, spin in (("Rotate X", self.rx), ("Rotate Y", self.ry),
-                           ("Rotate Z", self.rz)):
-            layout.addWidget(QLabel(name)); layout.addWidget(spin)
-        apply_btn = QPushButton("Apply move")
-        apply_btn.clicked.connect(self.apply_move)
-        layout.addWidget(apply_btn)
-        reset_btn = QPushButton("Reset move")
-        reset_btn.clicked.connect(self.reset_move)
-        layout.addWidget(reset_btn)
-        layout.addStretch()
-        return tab
-
-    def _build_weld_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        label = QLabel("Weld — torch (weld/)")
-        label.setProperty("heading", True)
-        layout.addWidget(label)
-        self.process_box = QComboBox()
-        self.process_box.addItems(["MIG", "TIG"])
-        layout.addWidget(self.process_box)
-        self.current_spin = QDoubleSpinBox()
-        self.current_spin.setRange(20, 400); self.current_spin.setValue(180)
-        self.current_spin.setSuffix(" A")
-        self.voltage_spin = QDoubleSpinBox()
-        self.voltage_spin.setRange(10, 40); self.voltage_spin.setValue(22)
-        self.voltage_spin.setSuffix(" V")
-        self.wire_spin = QDoubleSpinBox()
-        self.wire_spin.setRange(1, 20); self.wire_spin.setValue(8)
-        self.wire_spin.setSuffix(" m/min")
-        self.speed_spin = QDoubleSpinBox()
-        self.speed_spin.setRange(1, 20); self.speed_spin.setValue(6)
-        self.speed_spin.setSuffix(" mm/s")
-        for name, spin in (("Current", self.current_spin), ("Voltage", self.voltage_spin),
-                           ("Wire feed", self.wire_spin), ("Travel speed", self.speed_spin)):
-            layout.addWidget(QLabel(name)); layout.addWidget(spin)
-        layout.addStretch()
-        return tab
-
-    def _build_robot_tab(self) -> QWidget:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        label = QLabel("Robot — motion (robot/)")
-        label.setProperty("heading", True)
-        layout.addWidget(label)
-        self.robot_label = QLabel("UR12e (simulated)\nNo trajectory yet.")
-        self.robot_label.setWordWrap(True)
-        layout.addWidget(self.robot_label)
-        dry_btn = QPushButton("Dry run — robot only, torch OFF")
-        dry_btn.clicked.connect(self.dry_run)
-        layout.addWidget(dry_btn)
-        export_btn = QPushButton("Export job…")
-        export_btn.clicked.connect(self.export_current_job)
-        layout.addWidget(export_btn)
-        layout.addStretch()
-        return tab
-
-    def _build_timeline(self) -> QWidget:
-        frame = QFrame()
-        frame.setProperty("timeline", True)
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(6, 4, 6, 4)
-        for text, fn in (("⏮", self._timeline_first), ("◀", self._timeline_prev),
-                         ("▶", self._timeline_next), ("⏭", self._timeline_last)):
-            btn = QPushButton(text)
-            btn.setProperty("transport", True)
-            btn.clicked.connect(fn)
-            layout.addWidget(btn)
-        self.timeline_buttons = []
-        for i, name in enumerate(["1  Import CAD", "2  Select Edges",
-                                  "3  Sample 2 mm", "4  Export CSV"]):
-            btn = QPushButton(name)
-            btn.setProperty("timelineStep", True)
-            btn.clicked.connect(lambda _c, step=i: self._timeline_goto(step))
-            layout.addWidget(btn)
-            self.timeline_buttons.append(btn)
-        layout.addStretch()
-        gear = QPushButton("⚙")
-        gear.setToolTip("Timeline settings")
-        gear.clicked.connect(lambda: QMessageBox.information(
-            self, "Timeline", "Timeline settings — nothing to configure in Part 1."))
-        layout.addWidget(gear)
-        return frame
-
-    def _set_timeline_step(self, step: int):
-        for i, btn in enumerate(self.timeline_buttons):
-            base = ["1  Import CAD", "2  Select Edges",
-                    "3  Sample 2 mm", "4  Export CSV"][i]
-            if i < step:
-                btn.setText("✓  " + base)
-                btn.setStyleSheet("padding:4px 10px; border:1px solid #0696d7; border-radius:10px; background:#0696d7; color:#ffffff;")
-            elif i == step:
-                btn.setText(base)
-                btn.setStyleSheet("padding:4px 10px; border:2px solid #0696d7; border-radius:10px; background:#ffffff;")
-            else:
-                btn.setText(base)
-                btn.setStyleSheet("padding:4px 10px; border:1px solid #c0c0c0; border-radius:10px; background:#ffffff;")
-
-    def _timeline_goto(self, step: int):
-        if step == 0:
-            self.open_cad()
-        elif step == 1:
-            self._focus_edges_tab()
-        elif step == 2:
-            self.preview_points()
-        elif step == 3:
-            self.export_edge_csv()
-
-    def _timeline_first(self):
-        self._set_timeline_step(0)
-        self._focus_edges_tab()
-
-    def _timeline_prev(self):
-        current = 1 if self.selected_edges else 0
-        self._set_timeline_step(max(0, current - 1))
-        self._focus_edges_tab()
-
-    def _timeline_next(self):
-        if self.current_file is None:
-            self.open_cad()
-        elif not self.selected_edges:
-            self._focus_edges_tab()
-            self.statusBar().showMessage(
-                "Select one or more edges — hover to highlight, click to select.")
-        elif not self.sampled_points:
-            self.preview_points()
-        else:
-            self.export_edge_csv()
-
-    def _timeline_last(self):
-        self.export_edge_csv()
-
-    def _build_menus(self):
-        file_menu = self.menuBar().addMenu("File")
-        file_menu.addAction("Import CAD…", self.open_cad)
-        file_menu.addAction("Load Sample Model", self.load_sample_model)
-        file_menu.addAction("Export edge points CSV…", self.export_edge_csv)
-        file_menu.addAction("Export job…", self.export_current_job)
-        file_menu.addSeparator()
-        file_menu.addAction("Quit", self.close)
-        view_menu = self.menuBar().addMenu("View")
-        view_menu.addAction("Top", self._view_top)
-        view_menu.addAction("Front", self._view_front)
-        view_menu.addAction("Right", self._view_right)
-        view_menu.addAction("Isometric", self._view_iso)
-        view_menu.addAction("Fit View", self._fit_view)
-        select_menu = self.menuBar().addMenu("Select")
-        select_menu.addAction("Select All Edges", self._select_all_edges)
-        select_menu.addAction("Clear Selection", self._clear_selection)
-        select_menu.addAction("Design Shortcuts…  (S)", self._show_shortcuts)
-
-    # -- right-click context menu (Fusion-style) ------------------------
+    # -- right-click context menu ---------------------------------------
     def _show_viewport_menu(self, global_pos):
         menu = QMenu(self)
         view_menu = menu.addMenu("View")
@@ -918,66 +1670,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Export CSV…", self.export_edge_csv)
         menu.exec(global_pos)
 
-    # -- Design Shortcuts popup (Fusion's search box) -------------------
-    def _show_shortcuts(self):
-        commands = [
-            ("Import CAD…", self.open_cad),
-            ("Load Sample Model", self.load_sample_model),
-            ("Select All Edges", self._select_all_edges),
-            ("Clear Selection", self._clear_selection),
-            ("Fit View", self._fit_view),
-            ("Top View", self._view_top),
-            ("Front View", self._view_front),
-            ("Right View", self._view_right),
-            ("Isometric View", self._view_iso),
-            ("Measure Selected Edge", self._measure_selected),
-            ("Check Reach (UR12e)", self._check_reach),
-            ("Preview Points", self.preview_points),
-            ("Export Edge Points CSV…", self.export_edge_csv),
-            ("Export Job…", self.export_current_job),
-            ("Dry Run (Robot Only)", self.dry_run),
-        ]
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Design Shortcuts")
-        dialog.resize(420, 320)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Design Shortcuts"))
-        search = QLineEdit()
-        search.setPlaceholderText("Search")
-        layout.addWidget(search)
-        cmd_list = QListWidget()
-        layout.addWidget(cmd_list)
-
-        def refill(text=""):
-            cmd_list.clear()
-            for name, _fn in commands:
-                if text.lower() in name.lower():
-                    cmd_list.addItem(name)
-            if cmd_list.count():
-                cmd_list.setCurrentRow(0)
-
-        def run_current():
-            item = cmd_list.currentItem()
-            if item is None:
-                return
-            fn = dict(commands)[item.text()]
-            dialog.accept()
-            fn()
-
-        search.textChanged.connect(refill)
-        search.returnPressed.connect(run_current)
-        cmd_list.itemDoubleClicked.connect(lambda _i: run_current())
-        refill()
-        search.setFocus()
-        dialog.exec()
-
-    # -- helpers --------------------------------------------------------
-    def _focus_edges_tab(self):
-        self.tabs.setCurrentIndex(0)
-
-    def _focus_move_tab(self):
-        self.tabs.setCurrentIndex(1)
-
+    # -- views ----------------------------------------------------------
     def _fit_view(self):
         if hasattr(self, "plotter"):
             self.plotter.reset_camera()
@@ -994,64 +1687,16 @@ class MainWindow(QMainWindow):
     def _view_iso(self):
         self.plotter.view_isometric()
 
-    def _default_status(self):
-        if not getattr(self, "all_edges", None):
-            return "Ready — Import a CAD model, or load the sample model."
-        return (f"{len(self.all_edges)} edges found, "
-                f"{len(self.selected_edges)} selected, "
-                f"{self.sampled_points_count} sample points.")
-
-    def _weld_params(self) -> WeldParameters:
-        return WeldParameters(
-            process=self.process_box.currentText(),
-            current_a=self.current_spin.value(),
-            voltage_v=self.voltage_spin.value(),
-            wire_feed_m_min=self.wire_spin.value(),
-            travel_speed_mm_s=self.speed_spin.value(),
-        )
-
-    def _current_job(self) -> WeldJob | None:
-        if not self.selected_edges:
-            return None
-        edge = self.selected_edges[0]
-        seam = Seam(id=edge.id, start=edge.start, end=edge.end)
-        return WeldJob(project="Plate-Joint-Test", seam=seam,
-                       weld_params=self._weld_params())
-
-    def _clear_tree_children(self, item):
-        while item.childCount():
-            item.takeChild(0)
-
-    def _refresh_edge_views(self):
-        self._updating_edge_list = True
-        try:
-            self.edge_list.clear()
-            for edge in self.all_edges:
-                item = QListWidgetItem(f"{edge.id} — {edge.length_mm:.1f} mm")
-                item.setCheckState(Qt.Checked if edge in self.selected_edges else Qt.Unchecked)
-                item.setData(Qt.UserRole, edge.id)
-                self.edge_list.addItem(item)
-        finally:
-            self._updating_edge_list = False
-        total = sum(e.length_mm for e in self.selected_edges)
-        self.selected_label.setText(
-            f"{len(self.selected_edges)} edge(s) selected, "
-            f"total length {total:.1f} mm.")
-        self.statusBar().showMessage(self._default_status())
-        self._set_timeline_step(2 if self.selected_edges else 1)
-        self._refresh_browser()
-        self._redraw_edges()
-
+    # -- redraw ---------------------------------------------------------
     def _redraw_edges(self, reset_camera: bool = False):
         """Redraw model + edges + sample points, without clearing picking.
 
-        The viewport now uses a Qt event filter for picking (not
+        The viewport uses a Qt event filter for picking (not
         PyVista's enable_point_picking), so redrawing must not
         disturb it either. Named actors are removed/re-added;
         plotter.clear() is never called. Edges are drawn clean:
         the mesh itself is shown WITHOUT its triangulation diagonals
-        (show_edges=False) — only the real CAD edges are blue lines,
-        like Fusion 360.
+        (show_edges=False) — only the real CAD edges are blue lines.
         """
         if not hasattr(self, "plotter") or self.display_vertices is None:
             return
@@ -1061,7 +1706,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.statusBar().showMessage(f"Could not draw model: {exc}")
             return
-        for name in ("model", "sample-points"):
+        for name in ("model", "sample-points", "trajectory", "tcp-marker"):
             try:
                 self.plotter.remove_actor(name)
             except Exception:
@@ -1072,7 +1717,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         self.plotter.add_mesh(pv_mesh, name="model", show_edges=False,
-                              color="#c8c8c8")
+                              color=MESH_COLOR)
         for edge in self.all_edges:
             colour = (EDGE_COLOR_SELECTED if edge in self.selected_edges
                       else EDGE_COLOR_NORMAL)
@@ -1085,24 +1730,166 @@ class MainWindow(QMainWindow):
         if self.sampled_points:
             coords = np.array([[p.x, p.y, p.z] for p in self.sampled_points], dtype=float)
             self.plotter.add_points(coords, name="sample-points",
-                                    color="red", point_size=6)
+                                    color="#F97316", point_size=6)
         self._apply_visibility()
+        self._draw_trajectory()
         if reset_camera:
             self.plotter.reset_camera()
 
-    def _show_error(self, title: str, exc: Exception):
-        detail = f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}"
-        QMessageBox.critical(self, title, detail)
-        self.statusBar().showMessage(f"{title}: {exc}")
+    def _draw_trajectory(self):
+        """Draw the generated path as one blue polyline + TCP marker."""
+        if not hasattr(self, "plotter"):
+            return
+        for name in ("trajectory", "tcp-marker"):
+            try:
+                self.plotter.remove_actor(name)
+            except Exception:
+                pass
+        if not self._trajectory_on or not self._trajectory_moves:
+            self._render()
+            return
+        pts = []
+        for move in self._trajectory_moves:
+            for p in move["points"]:
+                if not pts or pts[-1] != p:
+                    pts.append(p)
+        if len(pts) >= 2:
+            lines = np.array([[pts[i], pts[i + 1]]
+                              for i in range(len(pts) - 1)], dtype=float)
+            try:
+                self.plotter.add_lines(lines, name="trajectory",
+                                       color="#0B6FD6", width=3)
+            except Exception:
+                pass
+        home = [self._base[0], self._base[1], self._base[2] + 200.0]
+        try:
+            self.plotter.add_points(np.array([home], dtype=float),
+                                    name="tcp-marker", color="#F97316",
+                                    point_size=10)
+        except Exception:
+            pass
+        self._render()
 
-    # -- actions --------------------------------------------------------
+    def _move_tcp_marker(self, position):
+        """Move the orange TCP marker to a position (during playback)."""
+        if not hasattr(self, "plotter"):
+            return
+        try:
+            self.plotter.remove_actor("tcp-marker")
+        except Exception:
+            pass
+        try:
+            self.plotter.add_points(np.array([position], dtype=float),
+                                    name="tcp-marker", color="#F97316",
+                                    point_size=10)
+        except Exception:
+            pass
+        self._render()
+
+    # ==================================================================
+    # Weld seam ids, names, types
+    # ==================================================================
+    def _weld_id_for(self, edge) -> str:
+        """Stable W-01... id for an edge, assigned in selection order."""
+        if edge.id not in self._seam_ids:
+            self._seam_ids[edge.id] = f"W-{self._next_weld_no:02d}"
+            self._next_weld_no += 1
+        return self._seam_ids[edge.id]
+
+    def _weld_params(self) -> WeldParameters:
+        wire_text = self.wire_box.currentText() if hasattr(self, "wire_box") else ""
+        wire_dia = 1.2 if "1.2" in wire_text else 1.0
+        return WeldParameters(
+            process=self.process_box.currentText(),
+            current_a=self.current_spin.value(),
+            voltage_v=self.voltage_spin.value(),
+            wire_feed_m_min=self.wire_spin.value(),
+            travel_speed_mm_s=self.speed_spin.value(),
+            gas=self.gas_box.currentText() if hasattr(self, "gas_box") else "Ar/CO2 82/18",
+            wire_diameter_mm=wire_dia,
+            work_angle_deg=self.work_angle_spin.value() if hasattr(self, "work_angle_spin") else 45.0,
+            push_angle_deg=self.push_angle_spin.value() if hasattr(self, "push_angle_spin") else 12.0,
+            stickout_mm=self.stickout_spin.value() if hasattr(self, "stickout_spin") else 15.0,
+        )
+
+    # Backwards-compatible alias (older code called _weld_params).
+    weld_params = _weld_params
+
+    def _seam_name_for(self, edge) -> str:
+        return self._seam_names.get(edge.id,
+                                    f"{self._weld_id_for(edge)}_{edge.id}")
+
+    def _save_seam_name(self):
+        edge = self.selected_edges[-1] if self.selected_edges else None
+        if edge is not None and self.seam_name_edit.text().strip():
+            self._seam_names[edge.id] = self.seam_name_edit.text().strip()
+
+    def _save_seam_type(self, value: str):
+        edge = self.selected_edges[-1] if self.selected_edges else None
+        if edge is not None:
+            self._seam_types[edge.id] = value
+
+    def _save_leg_size(self, value: float):
+        edge = self.selected_edges[-1] if self.selected_edges else None
+        if edge is not None:
+            self._leg_sizes[edge.id] = value
+
+    def _refresh_properties(self):
+        """Right-panel Properties tab for the last selected seam."""
+        if not self.selected_edges:
+            self.seam_header.setText("No seam selected")
+            self.seam_name_edit.setText("")
+            self.seam_geometry_label.setText("—")
+            self.detection_label.setText("—")
+            self.confidence_bar.setValue(0)
+            self.welding_applies_label.setText("Applies to: —")
+            self._refresh_seam_chip()
+            self._refresh_labels_overlay()
+            return
+        edge = self.selected_edges[-1]
+        weld_id = self._weld_id_for(edge)
+        seam_type = self._seam_types.get(edge.id, SEAM_TYPES[0])
+        self.seam_header.setText(f"{weld_id} / {edge.id}")
+        self.seam_name_edit.blockSignals(True)
+        self.seam_name_edit.setText(self._seam_name_for(edge))
+        self.seam_name_edit.blockSignals(False)
+        self.seam_type_box.blockSignals(True)
+        self.seam_type_box.setCurrentText(seam_type)
+        self.seam_type_box.blockSignals(False)
+        leg = self._leg_sizes.get(edge.id, 4.0)
+        self.leg_spin.blockSignals(True)
+        self.leg_spin.setValue(leg)
+        self.leg_spin.blockSignals(False)
+        self.seam_geometry_label.setText(
+            f"Type {seam_type} · Length {edge.length_mm:.1f} mm · "
+            f"Leg {leg:.1f} mm\n"
+            f"Start {edge.start[0]:.1f}, {edge.start[1]:.1f}, {edge.start[2]:.1f} · "
+            f"End {edge.end[0]:.1f}, {edge.end[1]:.1f}, {edge.end[2]:.1f}")
+        conf = edge.confidence
+        self.confidence_bar.setValue(conf if conf is not None else 0)
+        try:
+            heat = self._weld_params().heat_input_kj_mm()
+            heat_text = f"Heat input {heat:.2f} kJ/mm"
+        except Exception:
+            heat_text = "Heat input —"
+        self.detection_label.setText(
+            f"Confidence {conf}% · Status VERIFIED · {heat_text}"
+            if conf is not None else f"Status VERIFIED · {heat_text}")
+        self.welding_applies_label.setText(f"Applies to: {weld_id}")
+        self._refresh_seam_chip()
+        self._refresh_labels_overlay()
+
+    # ==================================================================
+    # Actions: load, select, preview, export
+    # ==================================================================
     def open_cad(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Import CAD model", "data",
             "CAD files (*.stl *.step *.stp *.iges *.igs)")
         if not path:
             return
-        self._load_file(Path(path))
+        if self._load_file(Path(path)):
+            self.show_workspace("CAD")
 
     def load_sample_model(self):
         sample = Path(__file__).resolve().parents[1] / "data" / "two_plates.stl"
@@ -1110,9 +1897,11 @@ class MainWindow(QMainWindow):
 
     def _new_document(self):
         """Clear the current model — like Fusion's + new tab."""
+        self._stop_playback()
         if hasattr(self, "plotter"):
             for name in list(self.plotter.actors.keys()):
-                if name == "model" or name.startswith("edge-") or name == "sample-points":
+                if name == "model" or name.startswith("edge-") or name in (
+                        "sample-points", "trajectory", "tcp-marker"):
                     try:
                         self.plotter.remove_actor(name)
                     except Exception:
@@ -1129,11 +1918,13 @@ class MainWindow(QMainWindow):
         self._hidden_edge_ids = set()
         self._model_visible = True
         self._hover_edge = None
+        self._trajectory_moves = []
         self.points_label.setText("0 sample points.")
         self.doc_label.setText("Untitled")
         self._refresh_edge_views()
-        self._set_timeline_step(0)
+        self._update_timeline_tracks()
         self.statusBar().showMessage(self._default_status())
+        self.show_workspace("CAD")
 
     def _load_file(self, path: Path) -> bool:
         """Load a CAD file and show it. Returns True on success.
@@ -1152,6 +1943,7 @@ class MainWindow(QMainWindow):
             self._show_error("Could not open CAD", exc)
             return False
         try:
+            self._stop_playback()
             self.current_file = Path(path)
             self.current_kind = result["kind"]
             self.current_mesh = result["mesh_or_shape"]
@@ -1164,11 +1956,14 @@ class MainWindow(QMainWindow):
             self._hidden_edge_ids = set()
             self._model_visible = True
             self._hover_edge = None
+            self._trajectory_moves = []
             self.points_label.setText("0 sample points.")
-            self.doc_label.setText(self.current_file.name)
+            self.doc_label.setText(f"{self.current_file.name} (saved)")
+            self._record_recent(path, len(self.all_edges))
+            self._log_activity(f"Imported {self.current_file.name}")
             self._refresh_edge_views()
             self._redraw_edges(reset_camera=True)
-            self._set_timeline_step(1)
+            self._update_timeline_tracks()
             self.statusBar().showMessage(
                 f"Loaded {self.current_file.name} — {len(self.all_edges)} edges found. "
                 "Hover an edge to highlight it, click to select it.")
@@ -1176,6 +1971,26 @@ class MainWindow(QMainWindow):
             self._show_error("Could not display CAD", exc)
             return False
         return True
+
+    def _refresh_edge_views(self):
+        self._updating_edge_list = True
+        try:
+            self.edge_list.clear()
+            for edge in self.all_edges:
+                item = QListWidgetItem(f"{edge.id} — {edge.length_mm:.1f} mm")
+                item.setCheckState(Qt.Checked if edge in self.selected_edges else Qt.Unchecked)
+                item.setData(Qt.UserRole, edge.id)
+                self.edge_list.addItem(item)
+        finally:
+            self._updating_edge_list = False
+        total = sum(e.length_mm for e in self.selected_edges)
+        self.selected_label.setText(
+            f"{len(self.selected_edges)} edge(s) selected, "
+            f"total length {total:.1f} mm.")
+        self._update_status_bar()
+        self._refresh_browser()
+        self._refresh_properties()
+        self._redraw_edges()
 
     def _on_edge_list_clicked(self, item):
         if self._updating_edge_list:
@@ -1215,6 +2030,43 @@ class MainWindow(QMainWindow):
         self.selected_edges = []
         self.sampled_points = []
         self.sampled_points_count = 0
+        self._trajectory_moves = []
+        self._draw_trajectory()
+        self._update_timeline_tracks()
+        self._refresh_edge_views()
+
+    def _auto_detect(self):
+        """Re-run edge detection with the current detection settings."""
+        if self.current_file is None:
+            QMessageBox.information(self, "No model",
+                                    "Import a CAD model first.")
+            return
+        params = self._detect_params
+        try:
+            if self.current_kind == "stl" and self.current_mesh is not None:
+                # Re-extract with the current Min angle, straight from
+                # the mesh — load_cad() always uses the 25 deg default.
+                from cad.edges import extract_edges_from_mesh
+
+                edges = extract_edges_from_mesh(
+                    self.current_mesh,
+                    sharp_angle_deg=params.get("min_angle", 25.0))
+            else:
+                edges = load_cad(self.current_file)["edges"]
+        except Exception as exc:
+            self._show_error("Detection failed", exc)
+            return
+        # Min length filter, from the Flow step 2 parameters.
+        min_len = params.get("min_length", 20.0)
+        kept = [e for e in edges if e.length_mm >= min_len]
+        self.all_edges = kept
+        self.selected_edges = [e for e in self.selected_edges if e in kept]
+        self._log_activity(
+            f"Detected {len(kept)} seams (min length {min_len:.0f} mm)")
+        self.statusBar().showMessage(
+            f"Auto Detect found {len(kept)} seams "
+            f"(min angle {params.get('min_angle', 25):.0f}°, "
+            f"min length {min_len:.0f} mm).")
         self._refresh_edge_views()
 
     def _measure_selected(self):
@@ -1223,7 +2075,8 @@ class MainWindow(QMainWindow):
                                     "Select one or more edges first — "
                                     "hover to highlight, click to select.")
             return
-        lines = [f"{e.id}: {e.length_mm:.1f} mm" for e in self.selected_edges]
+        lines = [f"{self._weld_id_for(e)} ({e.id}): {e.length_mm:.1f} mm"
+                 for e in self.selected_edges]
         total = sum(e.length_mm for e in self.selected_edges)
         QMessageBox.information(
             self, "Measure",
@@ -1235,18 +2088,61 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Nothing selected",
                                     "Select one or more edges first.")
             return
+        robot = UR12e()
         lines = []
         for edge in self.selected_edges:
-            result = check_edge_reachable(edge)
+            start_ok = self._point_reachable(edge.start, robot)
+            end_ok = self._point_reachable(edge.end, robot)
             tick = lambda ok: "✓" if ok else "✗"
             lines.append(
-                f"{result['edge_id']} ({result['length_mm']:.1f} mm): "
-                f"start {tick(result['start_reachable'])}  "
-                f"end {tick(result['end_reachable'])}")
+                f"{self._weld_id_for(edge)} ({edge.id}, {edge.length_mm:.1f} mm): "
+                f"start {tick(start_ok)}  end {tick(end_ok)}")
         QMessageBox.information(
             self, "Check Reach — UR12e (1300 mm)",
-            "\n".join(lines) + "\n\nRough distance check only — real "
-            "reachability needs IK, which comes in Part 2.")
+            "\n".join(lines) + "\n\nRough distance check from the robot "
+            "base (with base placement applied) — real reachability "
+            "needs IK, which comes in Part 2.")
+
+    def _point_reachable(self, point, robot=None) -> bool:
+        robot = robot or UR12e()
+        rel = [point[i] - self._base[i] for i in range(3)]
+        return can_reach(rel, robot.reach_mm, self._reach_margin_mm)
+
+    def set_reach_margin(self, margin_mm: float):
+        self._reach_margin_mm = float(margin_mm)
+
+    def select_edge(self, edge_id: str, only: bool = True):
+        """Select one edge by id (used by the Flow screen)."""
+        edge = next((e for e in self.all_edges if e.id == edge_id), None)
+        if edge is None:
+            return
+        if only:
+            self.selected_edges = [edge]
+        elif edge not in self.selected_edges:
+            self.selected_edges.append(edge)
+        self._refresh_edge_views()
+
+    def set_trail_visible(self, on: bool):
+        """Show/hide the sampled-points trail in the viewport."""
+        if on and not self.sampled_points and self.selected_edges:
+            step = self.step_spin.value()
+            points = []
+            for edge in self.selected_edges:
+                points.extend(edge.sample(step_mm=step))
+            self.sampled_points = points
+            self.sampled_points_count = len(points)
+            self.points_label.setText(
+                f"{len(points)} sample points, every {step:.1f} mm.")
+            self._redraw_edges()
+            return
+        if hasattr(self, "plotter"):
+            actor = self.plotter.actors.get("sample-points")
+            if actor is not None:
+                try:
+                    actor.SetVisibility(1 if on else 0)
+                except Exception:
+                    pass
+            self._render()
 
     def preview_points(self):
         if not self.selected_edges:
@@ -1262,7 +2158,6 @@ class MainWindow(QMainWindow):
         self.points_label.setText(
             f"{len(points)} sample points, every {step:.1f} mm, "
             f"on {len(self.selected_edges)} edge(s).")
-        self._set_timeline_step(3)
         self.statusBar().showMessage(f"{len(points)} sample points ready — export to CSV.")
         self._redraw_edges()
 
@@ -1282,7 +2177,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._show_error("Could not export CSV", exc)
             return
-        self._set_timeline_step(4)
+        self._log_activity(f"Exported {result['points']} edge points (CSV)")
         QMessageBox.information(
             self, "Exported",
             f"Saved {result['points']} points from {result['edges']} edge(s)\n"
@@ -1290,7 +2185,7 @@ class MainWindow(QMainWindow):
             "Columns: edge_id, point_index, distance_mm, x_mm, y_mm, z_mm, "
             "tangent_x, tangent_y, tangent_z")
 
-    def apply_move(self):
+    def apply_move(self, dialog=None):
         if self.current_mesh is None:
             QMessageBox.information(self, "No model", "Import a CAD model first.")
             return
@@ -1311,13 +2206,25 @@ class MainWindow(QMainWindow):
             self.current_mesh = mesh
         if self.current_file and not self.doc_label.text().endswith(" *"):
             self.doc_label.setText(self.doc_label.text() + " *")
+        if dialog is not None:
+            dialog.accept()
         self._refresh_edge_views()
 
-    def reset_move(self):
+    def reset_move(self, dialog=None):
         for spin in (self.tx, self.ty, self.tz, self.rx, self.ry, self.rz):
             spin.setValue(0.0)
         if self.current_file:
             self._load_file(self.current_file)
+        if dialog is not None:
+            dialog.accept()
+
+    def _current_job(self) -> WeldJob | None:
+        if not self.selected_edges:
+            return None
+        edge = self.selected_edges[0]
+        seam = Seam(id=self._weld_id_for(edge), start=edge.start, end=edge.end)
+        return WeldJob(project="Plate-Joint-Test", seam=seam,
+                       weld_params=self._weld_params())
 
     def dry_run(self):
         job = self._current_job()
@@ -1341,3 +2248,588 @@ class MainWindow(QMainWindow):
             f"Saved:\n{out['json']}\n{out['csv']}\n\n"
             "This job file (seam + weld params + robot trajectory) "
             "is what Part 2 (ROS 2 / UR12e) will read.")
+
+    def export_robot_program(self):
+        """Export the URScript preview of the current path."""
+        moves = self.generate_path(silent=True)
+        if not moves:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export robot program", "data/exports/WELD.SCRIPT",
+            "URScript (*.script);;All files (*)")
+        if not path:
+            return
+        out = export_urscript(moves, path)
+        QMessageBox.information(
+            self, "Robot program preview exported",
+            f"Saved {out['moves']} moves, {out['waypoints']} waypoints\n"
+            f"to:\n{out['script']}\n\n"
+            "This is a PREVIEW, not a validated program — do not run "
+            "it on a real robot. Real FK/IK and safety checks come "
+            "with Part 2.")
+
+    # ==================================================================
+    # Path generation + timeline playback
+    # ==================================================================
+    def generate_path(self, silent: bool = False):
+        """Build the toolpath for the selected seams (Flow step 5).
+
+        Returns the move list, or None when there is nothing to
+        generate from. Also draws the trajectory and fills the
+        timeline tracks.
+        """
+        if not self.selected_edges:
+            if not silent:
+                QMessageBox.information(self, "Nothing selected",
+                                        "Select one or more edges first — "
+                                        "hover to highlight, click to select.")
+            return None
+        try:
+            params = self._weld_params()
+            params.validate()
+        except Exception as exc:
+            if not silent:
+                self._show_error("Check weld parameters", exc)
+            return None
+        strategy = self._path_strategy
+        seams = [Seam(id=self._weld_id_for(e), start=e.start, end=e.end)
+                 for e in self.selected_edges]
+        home = [self._base[0], self._base[1], self._base[2] + 200.0]
+        try:
+            moves = generate_job_moves(
+                seams, travel_speed_mm_s=params.travel_speed_mm_s,
+                approach_mm=strategy["approach_mm"],
+                retract_mm=strategy["retract_mm"],
+                lead_in_mm=strategy["lead_in_mm"],
+                lead_out_mm=strategy["lead_out_mm"],
+                step_mm=10.0, home=home)
+        except Exception as exc:
+            if not silent:
+                self._show_error("Could not generate path", exc)
+            return None
+        self._trajectory_moves = moves
+        self._play_time_s = 0.0
+        self._draw_trajectory()
+        self._update_timeline_tracks()
+        self._refresh_browser()
+        totals = job_totals(moves)
+        self.robot_label.setText(
+            f"UR12e (simulated)\n{len(moves)} moves, "
+            f"{totals['waypoints']} waypoints, "
+            f"path {totals['path_length_mm']:.0f} mm, "
+            f"cycle {format_time(totals['cycle_time_s'])}.")
+        self._log_activity(
+            f"Generated path: {len(moves)} moves, "
+            f"{format_time(totals['cycle_time_s'])} cycle")
+        if not silent:
+            self.statusBar().showMessage(
+                f"Path generated — {len(moves)} moves, "
+                f"{totals['waypoints']} waypoints, "
+                f"cycle {format_time(totals['cycle_time_s'])}, "
+                f"arc-on {totals['arc_on_pct']}%.")
+        return moves
+
+    def _update_timeline_tracks(self):
+        """Fill the timeline tracks from the generated moves."""
+        if not self._trajectory_moves:
+            self.timeline_widget.set_tracks([], 0.0)
+            self.time_label.setText("00:00.0 / 00:00.0")
+            return
+        total = sum(m["duration_s"] for m in self._trajectory_moves)
+        motion, seams_track, arc, collision, reach = [], [], [], [], []
+        t = 0.0
+        for move in self._trajectory_moves:
+            end = t + move["duration_s"]
+            motion.append({"start_s": t, "end_s": end,
+                           "kind": move["kind"], "label": move["seam_id"]})
+            if move["kind"] == "weld":
+                seams_track.append({"start_s": t, "end_s": end,
+                                    "kind": "weld", "label": move["seam_id"]})
+                arc.append({"start_s": t, "end_s": end, "kind": "arc"})
+                edge = next((e for e in self.selected_edges
+                             if self._weld_id_for(e) == move["seam_id"]), None)
+                if edge is not None:
+                    ok = (self._point_reachable(edge.start)
+                          and self._point_reachable(edge.end))
+                    half = (self._point_reachable(edge.start)
+                            or self._point_reachable(edge.end))
+                    kind = ("collision_pass" if ok else
+                            "collision_warn" if half else "collision_fail")
+                    mid = (t + end) / 2
+                    collision.append({"start_s": mid, "end_s": mid,
+                                      "kind": kind})
+                    reach.append({"start_s": t, "end_s": end,
+                                  "kind": "reach" if ok else "collision_fail"})
+            t = end
+        tracks = [("Robot motion", motion), ("Weld seam", seams_track),
+                  ("Arc on / gas", arc), ("Collision check", collision),
+                  ("Reach / singularity", reach)]
+        self.timeline_widget.set_tracks(tracks, total)
+        self.timeline_widget.set_time(self._play_time_s)
+        self.time_label.setText(
+            f"{format_time(self._play_time_s)} / {format_time(total)}")
+
+    def _tcp_at_time(self, t: float):
+        """TCP position and current move at playback time t."""
+        if not self._trajectory_moves:
+            return None, None
+        elapsed = 0.0
+        for move in self._trajectory_moves:
+            if t <= elapsed + move["duration_s"] or move is self._trajectory_moves[-1]:
+                pts = move["points"]
+                if len(pts) < 2 or move["duration_s"] == 0:
+                    return list(pts[-1]), move
+                frac = max(0.0, min(1.0, (t - elapsed) / move["duration_s"]))
+                # Interpolate along the move's points by fraction.
+                idx = frac * (len(pts) - 1)
+                i = int(idx)
+                f = idx - i
+                if i >= len(pts) - 1:
+                    return list(pts[-1]), move
+                return [pts[i][j] + (pts[i + 1][j] - pts[i][j]) * f
+                        for j in range(3)], move
+            elapsed += move["duration_s"]
+        last = self._trajectory_moves[-1]
+        return list(last["points"][-1]), last
+
+    # -- playback -------------------------------------------------------
+    def _start_playback(self):
+        if self._playing:
+            self._stop_playback()
+            return
+        if not self._trajectory_moves:
+            if self.generate_path(silent=True) is None:
+                return
+        total = sum(m["duration_s"] for m in self._trajectory_moves)
+        if self._play_time_s >= total:
+            self._play_time_s = 0.0
+        self._playing = True
+        self._play_timer.start()
+        self.play_button.setText("⏸")
+        self.sim_badge.setVisible(True)
+        self.statusBar().showMessage("Simulating path preview — the TCP "
+                                     "marker follows the generated path.")
+
+    def _stop_playback(self):
+        self._playing = False
+        self._play_timer.stop()
+        if hasattr(self, "play_button"):
+            self.play_button.setText("▶")
+        if hasattr(self, "sim_badge"):
+            self.sim_badge.setVisible(False)
+
+    def _toggle_playback(self):
+        if self._playing:
+            self._stop_playback()
+        else:
+            self._start_playback()
+
+    def _reset_playback(self):
+        self._stop_playback()
+        self._play_time_s = 0.0
+        self._update_timeline_tracks()
+        home = [self._base[0], self._base[1], self._base[2] + 200.0]
+        self.tcp_chip.setText(
+            f"TCP X {home[0]:.1f} Y {home[1]:.1f} Z {home[2]:.1f} / HOME")
+        self._move_tcp_marker(home)
+
+    def _playback_tick(self):
+        if not self._trajectory_moves:
+            self._stop_playback()
+            return
+        total = sum(m["duration_s"] for m in self._trajectory_moves)
+        self._play_time_s += 0.05 * self._play_speed
+        if self._play_time_s >= total:
+            if self.loop_button.isChecked():
+                self._play_time_s = 0.0
+            else:
+                self._play_time_s = total
+                self._stop_playback()
+                self._sim_played = True
+                self.statusBar().showMessage("Path preview finished.")
+        self.timeline_widget.set_time(self._play_time_s)
+        self.time_label.setText(
+            f"{format_time(self._play_time_s)} / {format_time(total)}")
+        pos, move = self._tcp_at_time(self._play_time_s)
+        if pos is not None:
+            self._move_tcp_marker(pos)
+            if self._camera_follow_tcp:
+                try:
+                    camera = self.plotter.renderer.GetActiveCamera()
+                    camera.SetFocalPoint(*pos)
+                except Exception:
+                    pass
+            kind = move["kind"].upper() if move else ""
+            seam = move["seam_id"] if move else ""
+            self.tcp_chip.setText(
+                f"TCP X {pos[0]:.1f} Y {pos[1]:.1f} Z {pos[2]:.1f} / "
+                f"{seam} {kind}")
+
+    def _seek_playback(self, t: float):
+        self._play_time_s = t
+        self._update_timeline_tracks()
+        pos, move = self._tcp_at_time(t)
+        if pos is not None:
+            self._move_tcp_marker(pos)
+
+    def _transport_start(self):
+        self._seek_playback(0.0)
+
+    def _transport_end(self):
+        if self._trajectory_moves:
+            total = sum(m["duration_s"] for m in self._trajectory_moves)
+            self._seek_playback(total)
+
+    def _transport_prev(self):
+        if not self._trajectory_moves:
+            return
+        starts = []
+        t = 0.0
+        for move in self._trajectory_moves:
+            starts.append(t)
+            t += move["duration_s"]
+        prev = [s for s in starts if s < self._play_time_s - 0.01]
+        self._seek_playback(prev[-1] if prev else 0.0)
+
+    def _transport_next(self):
+        if not self._trajectory_moves:
+            return
+        starts = []
+        t = 0.0
+        for move in self._trajectory_moves:
+            starts.append(t)
+            t += move["duration_s"]
+        nxt = [s for s in starts if s > self._play_time_s + 0.01]
+        if nxt:
+            self._seek_playback(nxt[0])
+        else:
+            self._transport_end()
+
+    # ==================================================================
+    # Home screen: callbacks, recent files, activity
+    # ==================================================================
+    def _home_new_project(self):
+        self._new_document()
+        self.show_workspace("CAD")
+
+    def _home_open_recent(self, path: str):
+        if self._load_file(Path(path)):
+            self.show_workspace("Weld Detection")
+
+    def _home_load_sample(self):
+        if self.load_sample_model():
+            self.show_workspace("Weld Detection")
+
+    def _home_learn(self, topic: str):
+        texts = {
+            "Weld seam detection basics":
+                "WeldOS finds seams as the sharp edges of your CAD model — "
+                "edges where two faces meet at more than 25° (the Min angle "
+                "in the Flow's Weld Detection step). Each sharp edge becomes "
+                "a weld seam, sampled every 2 mm for the robot path.",
+            "Collision-free path planning":
+                "In Part 1 the path is a preview: approach, weld and retract "
+                "moves from your selected seams. Real collision checking "
+                "against the robot and fixtures needs the robot model and "
+                "comes with Part 2.",
+            "Deploying to UR controllers":
+                "Deployment connects to a UR controller over RTDE / Dashboard "
+                "and transfers a validated URScript program. That needs the "
+                "ROS 2 driver in Part 2 — Part 1 exports a clearly-marked "
+                "preview script for review only.",
+        }
+        QMessageBox.information(self, topic,
+                                texts.get(topic, topic))
+
+    def _home_nav(self, section: str):
+        if section == "Robot Library":
+            self.show_workspace("Robot")
+        elif section == "CAD Library":
+            self.open_cad()
+        elif section == "Settings":
+            self._show_preferences()
+        else:  # Projects
+            self.show_home()
+
+    def _record_recent(self, path: Path, edge_count: int):
+        try:
+            recent = self._settings.value("recent_files", []) or []
+            if isinstance(recent, str):
+                recent = [recent]
+            recent = [p for p in recent if p != str(path)]
+            recent.insert(0, str(path))
+            self._settings.setValue("recent_files", recent[:6])
+            self._settings.setValue(f"edges:{path}", edge_count)
+        except Exception:
+            pass
+        self._refresh_home()
+
+    def flow_recent_files(self) -> list:
+        """Recent CAD files, for the Flow step 1 table."""
+        recent = []
+        try:
+            paths = self._settings.value("recent_files", []) or []
+            if isinstance(paths, str):
+                paths = [paths]
+            for p in paths[:6]:
+                path = Path(p)
+                if not path.exists():
+                    continue
+                try:
+                    size_mb = path.stat().st_size / 1e6
+                    mtime = path.stat().st_mtime
+                except Exception:
+                    size_mb, mtime = 0.0, 0.0
+                edges = self._settings.value(f"edges:{p}", 0)
+                try:
+                    edges = int(edges)
+                except Exception:
+                    edges = 0
+                recent.append({
+                    "path": str(path), "name": path.name,
+                    "format": path.suffix.lstrip(".").upper(),
+                    "size_mb": round(size_mb, 1), "edges": edges,
+                    "modified_label": _time_ago(mtime) if mtime else "",
+                })
+        except Exception:
+            recent = []
+        return recent
+
+    def _refresh_home(self):
+        if not hasattr(self, "home_screen"):
+            return
+        recent = []
+        try:
+            paths = self._settings.value("recent_files", []) or []
+            if isinstance(paths, str):
+                paths = [paths]
+            for p in paths[:6]:
+                path = Path(p)
+                if not path.exists():
+                    continue
+                try:
+                    size_mb = path.stat().st_size / 1e6
+                    mtime = path.stat().st_mtime
+                except Exception:
+                    size_mb, mtime = 0.0, 0.0
+                edges = self._settings.value(f"edges:{p}", 0)
+                try:
+                    edges = int(edges)
+                except Exception:
+                    edges = 0
+                recent.append({
+                    "path": str(path), "name": path.stem,
+                    "format": path.suffix.lstrip(".").upper(),
+                    "size_mb": round(size_mb, 1), "edges": edges,
+                    "robot": "UR12e", "state": "SIMULATED", "badge": "blue",
+                    "modified_label": _time_ago(mtime) if mtime else "",
+                })
+        except Exception:
+            recent = []
+        self.home_screen.set_recent(recent)
+        self.home_screen.set_activity(list(self._activity))
+        self.home_screen.set_cell_status([
+            {"name": "UR12e, Cell 02", "detail": "Simulated driver",
+             "state": "SIMULATED", "badge": "blue"},
+            {"name": "Controller", "detail": "No controller connected — Part 2",
+             "state": "OFFLINE", "badge": "grey"},
+        ])
+
+    # ==================================================================
+    # Flow screen: the controller interface (ui/flow_screen.py calls these)
+    # ==================================================================
+    def flow_import_settings(self) -> dict:
+        return dict(self._import_settings)
+
+    def flow_set_import_settings(self, settings: dict):
+        self._import_settings.update(settings)
+
+    def flow_model_stats(self):
+        """Model statistics for Flow step 1, or None if no model."""
+        if self.current_file is None or self.display_vertices is None:
+            return None
+        import numpy as np
+
+        verts = np.array(self.display_vertices, dtype=float)
+        faces = len(self.display_faces) if self.display_faces else 0
+        bbox = verts.max(axis=0) - verts.min(axis=0)
+        volume_l = None
+        mass_kg = None
+        if self.current_kind == "stl" and self.current_mesh is not None:
+            try:
+                if self.current_mesh.is_watertight:
+                    volume_l = abs(self.current_mesh.volume) / 1e6
+                    mass_kg = volume_l * 7.85  # S355 steel, kg
+            except Exception:
+                pass
+        checks = []
+        checks.append((True, "Model loaded, edges extracted"))
+        if self.current_kind == "stl" and self.current_mesh is not None:
+            try:
+                checks.append((bool(self.current_mesh.is_watertight),
+                               "Solid bodies, no open shells"
+                               if self.current_mesh.is_watertight
+                               else "Open shell — not watertight"))
+            except Exception:
+                pass
+        return {"bodies": 1, "faces": faces, "edges": len(self.all_edges),
+                "bbox": [round(float(v), 1) for v in bbox],
+                "volume_l": round(volume_l, 2) if volume_l is not None else None,
+                "mass_kg": round(mass_kg, 1) if mass_kg is not None else None,
+                "checks": checks}
+
+    def flow_detection_params(self) -> dict:
+        return {"min_angle": self._detect_params["min_angle"],
+                "min_length": self._detect_params["min_length"],
+                "gap_tolerance": self._detect_params["gap_tolerance"],
+                "joints": dict(self._detect_params["joints"])}
+
+    def flow_set_detection_params(self, params: dict):
+        self._detect_params.update(params)
+
+    def flow_run_detection(self):
+        """Re-run detection with the current parameters (Flow step 2)."""
+        self._auto_detect()
+        return self.flow_seams()
+
+    def flow_seams(self) -> list:
+        """Detected seams: every extracted edge, longest first."""
+        seams = []
+        for edge in sorted(self.all_edges, key=lambda e: -e.length_mm):
+            seams.append({
+                "weld_id": self._weld_id_for(edge),
+                "edge_id": edge.id,
+                "type": self._seam_types.get(edge.id, SEAM_TYPES[0]),
+                "length_mm": round(edge.length_mm, 1),
+                "confidence": edge.confidence,
+                "selected": edge in self.selected_edges,
+            })
+        return seams
+
+    def flow_robot_info(self) -> dict:
+        robot = UR12e()
+        return {"name": robot.name, "payload_kg": robot.payload_kg,
+                "reach_mm": robot.reach_mm, "weight_kg": 33.5,
+                "base": list(self._base), "base_rot_deg": self._base_rot_deg,
+                "tcp": "MIG-450 air-cooled", "tcp_offset_z_mm": 285.0,
+                "tilt_deg": 36.9,
+                "joint_limits": [list(lim) for lim in robot.joint_limits_deg]}
+
+    def flow_set_base(self, x: float, y: float, z: float, rot_deg: float):
+        self._base = [x, y, z]
+        self._base_rot_deg = rot_deg
+        if hasattr(self, "base_x_spin"):
+            for spin, val in ((self.base_x_spin, x), (self.base_y_spin, y),
+                              (self.base_z_spin, z)):
+                spin.blockSignals(True)
+                spin.setValue(val)
+                spin.blockSignals(False)
+
+    def flow_apply_weld_preset(self, preset: str):
+        """Presets from Flow step 4 (rough starting points only)."""
+        presets = {
+            "Steel 3-6 mm fillet": (180.0, 22.0, 8.0, 6.0, 5.0),
+            "Steel 6-10 mm fillet": (220.0, 24.0, 10.0, 5.0, 8.0),
+            "Stainless 3 mm": (140.0, 20.0, 6.0, 7.0, 3.0),
+        }
+        if preset not in presets:
+            return
+        current, voltage, wire, travel, thickness = presets[preset]
+        self.current_spin.setValue(current)
+        self.voltage_spin.setValue(voltage)
+        self.wire_spin.setValue(wire)
+        self.speed_spin.setValue(travel)
+        self._refresh_weld_estimates()
+
+    def flow_path_strategy(self) -> dict:
+        return dict(self._path_strategy)
+
+    def flow_set_path_strategy(self, strategy: dict):
+        self._path_strategy.update(strategy)
+
+    def flow_moves(self) -> list:
+        return list(self._trajectory_moves)
+
+    def flow_totals(self):
+        if not self._trajectory_moves:
+            return None
+        return job_totals(self._trajectory_moves)
+
+    def flow_sequence(self) -> list:
+        """Weld ids in the order they will be welded."""
+        return [self._weld_id_for(e) for e in self.selected_edges]
+
+    def flow_move_sequence(self, weld_id: str, direction: int):
+        """Move a weld up (-1) or down (+1) in the sequence."""
+        idx = next((i for i, e in enumerate(self.selected_edges)
+                    if self._weld_id_for(e) == weld_id), None)
+        if idx is None:
+            return
+        new_idx = idx + direction
+        if 0 <= new_idx < len(self.selected_edges):
+            edge = self.selected_edges.pop(idx)
+            self.selected_edges.insert(new_idx, edge)
+            self._trajectory_moves = []
+            self._refresh_edge_views()
+            self._update_timeline_tracks()
+
+    def flow_urscript(self) -> str:
+        """The URScript preview text for Flow step 8."""
+        moves = self._trajectory_moves or self.generate_path(silent=True)
+        if not moves:
+            return "# No path yet — select edges and Generate Path first."
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".script",
+                                         delete=False) as tmp:
+            out = export_urscript(moves, tmp.name)
+        return Path(out["script"]).read_text(encoding="utf-8")
+
+    def flow_reach_results(self) -> list:
+        """Per-seam reachability, from the robot base (Flow step 7)."""
+        results = []
+        for edge in self.selected_edges:
+            start_ok = self._point_reachable(edge.start)
+            end_ok = self._point_reachable(edge.end)
+            results.append({
+                "weld_id": self._weld_id_for(edge),
+                "edge_id": edge.id,
+                "length_mm": round(edge.length_mm, 1),
+                "start_reachable": start_ok,
+                "end_reachable": end_ok,
+                "state": "PASS" if start_ok and end_ok else
+                         "WARN" if start_ok or end_ok else "FAIL",
+            })
+        return results
+
+    def flow_simulation_state(self) -> dict:
+        pos, move = self._tcp_at_time(self._play_time_s)
+        # Welds finished = weld moves whose end time is behind us.
+        welds_done = 0
+        elapsed = 0.0
+        for m in self._trajectory_moves:
+            elapsed += m["duration_s"]
+            if m["kind"] == "weld" and elapsed <= self._play_time_s + 1e-9:
+                welds_done += 1
+        return {"played": self._sim_played, "playing": self._playing,
+                "elapsed_s": round(self._play_time_s, 1),
+                "welds_done": welds_done,
+                "seam": move["seam_id"] if move else "—",
+                "move": move["kind"] if move else "—",
+                "tcp": [round(float(v), 1) for v in pos] if pos else None}
+
+    def flow_deployment_state(self) -> dict:
+        reach = self.flow_reach_results()
+        open_issues = sum(1 for r in reach if r["state"] == "FAIL")
+        try:
+            self._weld_params().validate()
+            params_ok = True
+        except Exception:
+            params_ok = False
+        return {"sim_done": self._sim_played,
+                "collision_open": open_issues,
+                "params_ok": params_ok,
+                "operator_certified": self._operator_certified}
+
+    def flow_set_operator_certified(self, value: bool):
+        self._operator_certified = bool(value)

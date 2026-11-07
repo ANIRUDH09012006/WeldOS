@@ -19,6 +19,33 @@ class WeldParameters:
     thickness_mm: float = 5.0
     gas: str = "Ar/CO2 82/18"
     torch_angle_deg: float = 0.0  # 0 = torch perpendicular to seam
+    wire_diameter_mm: float = 1.0  # MIG wire diameter (mm)
+    work_angle_deg: float = 45.0   # torch work angle to the joint
+    push_angle_deg: float = 12.0   # torch push angle along the seam
+    stickout_mm: float = 15.0      # contact-tip-to-work distance
+
+    def heat_input_kj_mm(self, arc_efficiency: float = 0.8) -> float:
+        """Heat input in kJ/mm: V * I * efficiency / travel speed.
+
+        Arc efficiency 0.8 is the usual textbook value for MIG/MAG.
+        It is an estimate, not a welding handbook value — a welding
+        engineer must validate real parameters before use.
+        """
+        return self.voltage_v * self.current_a * arc_efficiency / (
+            self.travel_speed_mm_s * 1000.0)
+
+    def deposition_kg_h(self, steel_density_g_cm3: float = 7.85) -> float:
+        """Wire deposition rate in kg/h (MIG only, 0 for TIG).
+
+        wire feed (m/min) * wire area (mm2) * density.
+        """
+        if self.process != "MIG":
+            return 0.0
+        import math
+        area_mm2 = math.pi * (self.wire_diameter_mm / 2.0) ** 2
+        # mm3/min * g/mm3 = g/min -> kg/h
+        g_per_min = self.wire_feed_m_min * 1000.0 * area_mm2 * (steel_density_g_cm3 / 1000.0)
+        return g_per_min * 60.0 / 1000.0
 
     def validate(self) -> None:
         """Raise ValueError for settings that make no sense.
@@ -64,4 +91,8 @@ class WeldParameters:
             "thickness_mm": self.thickness_mm,
             "gas": self.gas,
             "torch_angle_deg": self.torch_angle_deg,
+            "wire_diameter_mm": self.wire_diameter_mm,
+            "work_angle_deg": self.work_angle_deg,
+            "push_angle_deg": self.push_angle_deg,
+            "stickout_mm": self.stickout_mm,
         }
