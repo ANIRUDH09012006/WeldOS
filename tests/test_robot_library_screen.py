@@ -51,7 +51,7 @@ def test_seven_models_ur12e_first_and_preselected(screen):
     assert win.selected_model()["name"] == "UR12e"
     ur12e_card, _model, selected_label = win._cards[0]
     assert selected_label.isVisible()
-    assert selected_label.text() == "✓ Selected"
+    assert selected_label.text() == "Selected"  # Lucide check icon sits beside it
     # The design's six models are all present with their specs.
     names = [m["name"] for _c, m, _l in win._cards]
     assert names[1:] == ["UR10e", "KUKA KR 10 R1100", "ABB GoFa CRB 15000",

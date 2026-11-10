@@ -5,7 +5,7 @@ Layout:
   Left    — shared IconRail (Home / Projects / Robot Library /
             Settings, "v2.4" at the bottom)
   Centre  — date line, time-of-day greeting, search box with a
-            ⌘K hint chip, wide New Project card, Import CAD /
+            Ctrl+K hint chip, wide New Project card, Import CAD /
             Open Project secondary cards, Recent projects table
   Right   — CELL STATUS, ACTIVITY, LEARN (~280 px)
 
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from ui import theme as _theme
 from ui.icon_rail import IconRail
+from ui.icons import BUTTON_ICON_SIZE, icon, icon_qsize, pixmap
 
 # Dark tokens from the brief. ui/theme.py is being rewritten with
 # exactly these values; getattr keeps this screen working (with the
@@ -147,10 +148,11 @@ class HomeScreen(QWidget):
         layout.addWidget(sub)
         search_row = QHBoxLayout()
         self.search_box = QLineEdit()
+        self.search_box.addAction(icon("search"), QLineEdit.LeadingPosition)
         self.search_box.setPlaceholderText("Search projects")
         self.search_box.textChanged.connect(self._apply_filter)
         search_row.addWidget(self.search_box, stretch=1)
-        hint = QLabel("⌘K")
+        hint = QLabel("Ctrl+K")
         hint.setProperty("muted", True)
         search_row.addWidget(hint)
         layout.addLayout(search_row)
@@ -160,7 +162,9 @@ class HomeScreen(QWidget):
         self.recent_heading.setProperty("heading", True)
         heading_row.addWidget(self.recent_heading)
         heading_row.addStretch(1)
-        view_all = QPushButton("View all >")
+        view_all = QPushButton("View all")
+        view_all.setIcon(icon("chevron-right"))
+        view_all.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
         view_all.setFlat(True)
         view_all.setCursor(Qt.PointingHandCursor)
         view_all.setStyleSheet(
@@ -205,12 +209,15 @@ class HomeScreen(QWidget):
         card_layout = QHBoxLayout(new_card)
         card_layout.setContentsMargins(16, 12, 16, 12)
         card_layout.setSpacing(12)
-        plus = QLabel("+")
+        plus = QLabel()
         plus.setAlignment(Qt.AlignCenter)
-        plus.setFixedSize(40, 40)
+        # 48 px tile for the 40 px plus pixmap (was 40 px tile / 24 px
+        # pixmap): a 40 px pixmap in a 40 px tile would sit edge to
+        # edge, so the tile grows to keep a 4 px margin.
+        plus.setFixedSize(48, 48)
+        plus.setPixmap(pixmap("plus", 40, color="#FFFFFF"))
         plus.setStyleSheet(
-            f"background: {ACCENT_BLUE}; color: #ffffff; font-weight: bold; "
-            "font-size: 20px; border-radius: 6px;")
+            f"background: {ACCENT_BLUE}; border-radius: 6px;")
         card_layout.addWidget(plus)
         text_col = QVBoxLayout()
         text_col.setSpacing(2)
@@ -222,9 +229,8 @@ class HomeScreen(QWidget):
         desc.setWordWrap(True)
         text_col.addWidget(desc)
         card_layout.addLayout(text_col, stretch=1)
-        chevron = QLabel(">")
-        chevron.setProperty("muted", True)
-        chevron.setStyleSheet("font-size: 16px; font-weight: bold;")
+        chevron = QLabel()
+        chevron.setPixmap(pixmap("chevron-right", 28))
         card_layout.addWidget(chevron)
         new_card.clicked.connect(
             self._callbacks.get("new_project", lambda: None))
@@ -248,6 +254,12 @@ class HomeScreen(QWidget):
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(12, 10, 12, 10)
             title_row = QHBoxLayout()
+            title_icon = QLabel()
+            # Small decorative title icon, raised 18 -> 32 px; the
+            # 96 px card row has room for it without a height change.
+            title_icon.setPixmap(pixmap(
+                "folder-open" if key == "import_cad" else "folder", 32))
+            title_row.addWidget(title_icon)
             title_label = QLabel(title_text)
             title_label.setStyleSheet("font-weight: bold; font-size: 13px;")
             title_row.addWidget(title_label)
@@ -295,6 +307,8 @@ class HomeScreen(QWidget):
             # Two lines: the full "01 … — 6 min guide" string is too
             # wide for the 280 px sidebar on one line and would clip.
             link = QPushButton(topic.replace(" — ", "\n"))
+            link.setIcon(icon("book-open"))
+            link.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
             link.setFlat(True)
             link.setCursor(Qt.PointingHandCursor)
             link.setStyleSheet(
@@ -424,9 +438,15 @@ class HomeScreen(QWidget):
         sample.setFixedHeight(96)
         sample_layout = QVBoxLayout(sample)
         sample_layout.setContentsMargins(12, 10, 12, 10)
+        sample_title_row = QHBoxLayout()
+        sample_icon = QLabel()
+        sample_icon.setPixmap(pixmap("puzzle", 28))
+        sample_title_row.addWidget(sample_icon)
         title = QLabel("Load Sample")
         title.setStyleSheet("font-weight: bold; font-size: 13px;")
-        sample_layout.addWidget(title)
+        sample_title_row.addWidget(title)
+        sample_title_row.addStretch(1)
+        sample_layout.addLayout(sample_title_row)
         desc = QLabel("Two plates, 200 mm joint — 16 edges to try "
                       "selection and export on.")
         desc.setWordWrap(True)

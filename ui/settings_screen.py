@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.icon_rail import IconRail
+from ui.icons import BUTTON_ICON_SIZE, ICON_ON_PRIMARY, icon, icon_qsize
 
 
 class SettingsScreen(QWidget):
@@ -42,6 +43,8 @@ class SettingsScreen(QWidget):
         sub.setWordWrap(True)
         layout.addWidget(sub)
         self.home_button = QPushButton("Return home")
+        self.home_button.setIcon(icon("arrow-left", color=ICON_ON_PRIMARY))
+        self.home_button.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
         self.home_button.setProperty("primary", True)
         self.home_button.setCursor(Qt.PointingHandCursor)
         self.home_button.clicked.connect(

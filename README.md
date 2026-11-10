@@ -23,11 +23,15 @@ tokens come from its build prompt (panels #2D2D2D, accent
 per-element tokens were not available and the colours are the
 prompt tokens plus a visual read of the prototype.
 
-Open note from that design: the **Optimization tab is kept**,
-and CAD and Geometry stay separate tabs, exactly as the
-shared design shows — a requested change (remove Optimization,
-combine CAD+Geometry) was not applied in Figma because its AI
-credits were exhausted. The Weld Detection tools live in the
+Open note from that design: the **Optimization tab was kept**
+in the first dark rebuild, and CAD and Geometry stayed separate
+tabs, exactly as the shared design shows — a requested change
+(remove Optimization, combine CAD+Geometry) was not applied in
+Figma because its AI credits were exhausted. That change was
+then made in code on 2026-11-10 (feedback fix, items 2–3):
+the Geometry and Optimization tabs are removed, and the CAD
+ribbon gained Pick Face (see "What changed 2026-11-10 —
+feedback fixes" below). The Weld Detection tools live in the
 CAD tab ribbon (Detect + Classify groups); there is no separate
 Weld Detection tab in the dark design. The old ribbon's Edit
 Seams group (Merge / Split / Flip) was dropped with it — those
@@ -93,11 +97,15 @@ says plainly that Part 1 targets the UR12e.
 **Settings** — placeholder screen for now.
 
 **Workspace** — the main screen:
-- **Tab bar:** Home, CAD, Geometry, Path Generation,
-  Simulation, Optimization, Robot. Each tab has its own ribbon
-  (icon + label groups; the CAD tab carries the Weld Detection
-  tools as Detect: Auto Detect / Pick Edge / Select All /
-  Clear, and Classify: Seam Type / Verify / Labels).
+- **Tab bar:** Home, CAD, Path Generation, Simulation, Robot.
+  Each tab has its own ribbon (icon + label groups; the CAD tab
+  carries the Weld Detection tools as Detect: Auto Detect /
+  Pick Edge / Pick Face / Select All / Clear, and Classify:
+  Seam Type / Verify). The Geometry and Optimization tabs were
+  removed 2026-11-10 (feedback fix): Geometry's only real tool
+  was Pick Edge, already in the CAD ribbon, and Optimization's
+  tools were Part 2 placeholders except Reposition Base, which
+  is kept on the Robot ribbon.
 - **Left — Browser tree:** CAD Models (with eye toggles per
   plate), Fixtures and Robot (Part 2), Edges (eyes + checkboxes),
   Weld Seams (W-01… in selection order) and Toolpaths (TP-01…).
@@ -115,7 +123,15 @@ says plainly that Part 1 targets the UR12e.
   gas, current, voltage, wire feed, travel speed, work/push
   angle, weave) with live heat-input and deposition estimates;
   robot (UR12e, base placement, joint state at home pose,
-  TCP, safety limits).
+  TCP, safety limits). Each tab scrolls vertically when its
+  content is taller than the window. Directly below the tab
+  bar, on all three tabs, are **Edit** and **Save** buttons:
+  fields are locked by default, Edit unlocks them, Save
+  persists (seam name/type/leg, weld parameters, robot base)
+  and locks again; the lock persists across tab switches.
+  Generate Path / Export / Deploy stay usable while locked.
+  The joint sliders stay disabled — they are Part 2 telemetry
+  displays, not editable fields.
 - **Bottom — Timeline:** dark restyled; transport (start /
   prev / play / next / end / loop), time MM:SS.t (rolls over
   properly — the design prototype showed "00:60.0"), speeds
@@ -376,6 +392,144 @@ screenshots of Home, Projects, Robot Library, Workspace,
 Flow step 1 and Flow step 5 were reviewed — the white
 backgrounds the first pass showed (Robot Library scroll area,
 Flow table headers) were fixed and re-checked.
+
+## What changed 2026-11-10 — feedback fixes (items 2–4)
+
+Anirudh tested the dark rebuild on Windows and sent 6 fixes;
+items 2–4 are done here (item 1 is the viewport event handling,
+items 5–6 are done in the section below). Interpretation to confirm:
+item 2 removed three buttons from the CAD ribbon — the "Labels"
+toggle in Classify and the "Align" and "Section" Part 2 buttons
+in Modify (group titles Import / Detect / Classify / Modify /
+Inspect are kept); item 4's "left side bar" means the right
+Properties / Welding / Robot panel (the Browser is on the left).
+
+- **Face selection (item 2):** "Pick Face" in the CAD ribbon
+  (Detect group), next to Pick Edge, mutually exclusive with
+  it (default Pick Edge). Clicking a face selects ALL of its
+  surrounding edges, added to the existing selection, with the
+  same orange highlight + Edges list + Browser sync as edge
+  clicks. Faces come from `cad/faces.py`: the loaded model's
+  display triangles are grouped into logical faces (coplanar
+  triangles merge; a box gives 6 faces) and picked in
+  screen space, front-most wins — no PyVista point picking.
+  STL has no real faces: flat sides group from triangles and
+  curved surfaces split into facet patches. Hover in face mode
+  highlights the face's surrounding edges in hover orange (no
+  filled face overlay is drawn). The face set is rebuilt when
+  a model loads, is re-detected, is moved, or is cleared.
+  The viewport "Labels" layer chip and the seam-labels overlay
+  are unchanged — only the CAD ribbon Labels button was
+  removed.
+- **Tabs removed (item 3):** "Geometry" and "Optimization"
+  are gone from the tab bar and the ribbon (`WORKSPACE_TABS`
+  is now Home, CAD, Path Generation, Simulation, Robot; ribbon
+  pages CAD 0, Path Generation 1, Simulation 2, Robot 3).
+  Geometry's only real tool was Pick Edge, already in CAD;
+  Face select is replaced by the real Pick Face feature above.
+  Optimization's Reposition Base is kept as a button on the
+  Robot ribbon (it opens the Robot panel, as before). The
+  Flow wizard's 8 step names are unchanged. Side bug fixed
+  with this: Pick Edge can now actually be toggled off —
+  `_set_select_mode(False)` used to snap back to True because
+  the Geometry-tab Edge button's toggled lambda always called
+  `_set_select_mode(True)`; that button is gone with the tab.
+- **Right panel scroll + timeline + Save/Edit lock (item 4):**
+  each of the Properties / Welding / Robot tabs is wrapped in
+  a `QScrollArea` (vertical scroll only, dark palette on the
+  viewport and the content widget — a scroll-area child paints
+  light grey by default). The bottom timeline panel is capped
+  at 210 px (tracks at 160 px, scrolling internally) and the
+  workspace splitter keeps a 240 px minimum height, so
+  expanding the timeline cannot squeeze the right panel.
+  **Edit** and **Save** sit in a row directly below the
+  Properties | Welding | Robot tab bar, visible on all three
+  tabs. Default is LOCKED: all editable fields in the current
+  tab are disabled. Edit unlocks them (button reads
+  "Editing…"); Save persists with the existing handlers (seam
+  name/type/leg, weld parameters, robot base) and locks again.
+  The lock persists across tab switches. Generate Path /
+  Export / Deploy stay usable while locked. The Robot tab's
+  joint sliders are Part 2 telemetry and stay disabled even
+  while editing.
+
+## What changed 2026-11-10 — feedback fixes (items 5–6)
+
+- **Icons (item 5):** every emoji / text-glyph icon in the app is
+  replaced by a bundled Lucide SVG (v1.71.0, ISC licence — see
+  `ui/icons/README.md`; one set only, no mixing, no runtime
+  dependency, no network fetch at runtime). `ui/icons.py` is the
+  helper: `icon(name)`, `pixmap(name, size, color)`,
+  `icon_for(label)` via the `BUTTON_ICONS` label→icon map. Ribbon
+  buttons, tab bar, icon rail, Home / Projects / Robot Library /
+  Settings screens, Flow wizard, timeline transport (icon-only),
+  Browser eye icons, viewport view buttons and layer chips,
+  right-panel Edit / Save and action buttons, and menu actions
+  all use it; labels are kept next to the icons (icon + label,
+  not icon-only) except the timeline transport. The SVGs used to
+  be recoloured a single light grey `#E8EAED` — that looked dull
+  and washed out on the dark panels, so every icon now carries a
+  semantic colour from a palette in `ui/icons.py` (one colour per
+  meaning, reused everywhere that meaning appears): blue `#60A5FA`
+  file/open/export, teal `#2DD4BF` detect/search/views, orange
+  `#FB923C` pick/select and welding, green `#4ADE80` confirm/go/
+  play, red `#F87171` clear/destructive, purple `#C084FC` robot/
+  move, amber `#FBBF24` measure/material/edit/info, pink `#F472B6`
+  location/learn, grey `#9AA0A6` plain navigation. `icon_for(label)`
+  picks the label's colour from `ICON_COLORS`; `icon()` /
+  `pixmap()` pick the icon name's colour from `ICON_NAME_COLORS`
+  when no colour is passed, so existing call sites get colour for
+  free (explicit `color=` still overrides). Strokes are thickened
+  2 → 2.5 px at render time so coloured outlines read at 24–32 px.
+  Icons on primary blue buttons render white (`ICON_ON_PRIMARY`)
+  — a coloured icon on blue washes out. Disabled icons still read
+  as disabled (Qt greys them); the selected ribbon button keeps
+  its blue highlight under its coloured icon.
+  Two glyphs are deliberately kept because they are not icons:
+  the "● Simulator" status dot in the top bar (and the matching
+  status dot in Home's recent table) and the "■" colour swatches
+  in the timeline legend. `BUTTON_ICONS` was pruned of the
+  removed Geometry / Optimization tabs and the removed Labels /
+  Align / Section buttons. New tests: `tests/test_icons.py`
+  (zero emoji/glyphs in `ui/*.py` + `main.py`, every mapped icon
+  has a file, ribbon / tab / rail / transport buttons carry a
+  real icon, app icon loads and is set on the window).
+- **Icon sizes (2026-11-10, user feedback: "icons are quite small,
+  I want them to be big for easy to read view"):** all sizes are
+  centralised in `ui/icons.py` — use the constants, never a
+  scattered `QSize` literal. Ribbon buttons 32 px, workspace tab
+  bar and right-panel tabs 28 px, left icon rail 32 px, ordinary
+  buttons 24 px, timeline transport 28 px, small inline icons
+  (Browser eye, Flow step checks, up/down arrows) 20 px.
+  `icon()` renders the SVG at 64 px internally, so the bigger
+  sizes stay crisp. Button heights and QSS padding were raised to
+  match (ribbon buttons min-height 64 px, tab buttons 44 px,
+  ordinary buttons 40 px, transport 38 px, Flow sim buttons
+  44 px); the icon rail widened from 72 px to 96 px so "Robot
+  Library" does not clip under its 32 px icon. Tests in
+  `tests/test_icons.py` assert the sizes per surface and that no
+  16×16 icon size remains on the main window or in Flow.
+  136 tests passing (125 before + 11 new).
+- **App icon (item 6):** `ui/icons/weldos.ico` (16/32/48/256 px)
+  and `ui/icons/weldos.png` (256 px) — blue #0E70C0 "W" on dark,
+  drawn locally with Pillow. `main.py` sets it on the
+  QApplication (path resolved relative to `main.py`, not the
+  cwd) and `MainWindow` sets it on itself; the top-bar logo uses
+  the PNG. On Windows only, `main.py` also sets the
+  AppUserModelID to "WeldOS" via
+  `ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID`,
+  guarded by a platform check + try/except so Linux/macOS are
+  unaffected — that is what makes the taskbar show the WeldOS
+  icon instead of the generic Python icon and groups the
+  windows. The taskbar itself can only be checked live on
+  Windows by Anirudh; offscreen it is verified that the .ico
+  loads as a non-null QIcon and is set on the window.
+- Icon-rail note: the rail buttons are now `QToolButton` with
+  `ToolButtonTextUnderIcon` (icon above the label, as designed)
+  — a `QPushButton` lays icon + text side by side, which clipped
+  "Robot Library" in the 72 px rail. The `iconNav` QSS selectors
+  in `ui/theme.py` moved from `QPushButton` to `QToolButton` to
+  match.
 
 ## Notes for developers (Qt quirks found on 2026-11-06)
 

@@ -7,6 +7,7 @@ and the state machine is pure logic. The projection test uses a
 real offscreen PyVista plotter (skipped if pyvista is missing).
 """
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -173,6 +174,30 @@ def test_right_click_opens_menu_plain_drag_does_not():
     assert action == "none"
 
 
+def test_middle_button_sequence_is_let_through():
+    # Middle-button drag pans in VTK (the UI never swallows it), so
+    # every step reports "none" — and the UI must let VTK have the
+    # release too, or the trackball is stranded in PAN (see the GUI
+    # wiring tests below).
+    it = ViewportInteraction()
+    assert it.press(100, 100, ctrl=False, button="middle") == "none"
+    assert it.move(150, 120, ctrl=False, buttons={"middle"})[0] == "none"
+    action, _ = it.release(150, 120, ctrl=False, button="middle")
+    assert action == "none"
+
+
+def test_drag_after_unrecorded_press_returns_none():
+    # A drag whose press the state machine never saw — e.g. the press
+    # arrived as a double-click, which the UI swallows without
+    # recording it. The move is reported as "none" (let through);
+    # that is harmless because VTK never saw the press either, so
+    # its trackball is idle and a bare MouseMoveEvent cannot move
+    # the model.
+    it = ViewportInteraction()
+    action, _ = it.move(150, 120, ctrl=False, buttons={"left"})
+    assert action == "none"
+
+
 # --- real VTK projection (offscreen) ----------------------------------
 def test_project_edges_to_screen_offscreen():
     pv = pytest.importorskip("pyvista", reason="pyvista not installed")
@@ -230,3 +255,202 @@ def test_project_edges_to_screen_offscreen():
         assert picked_depth == pytest.approx(best_depth)
     finally:
         plotter.close()
+
+
+# --- viewport wiring through real Qt delivery (GUI) -------------------
+# The 2026-11-06 smoke tests (tests/test_gui_smoke.py) only ever called
+# window.eventFilter() DIRECTLY. A filter that works when called by hand
+# proves nothing about real events: on Windows a plain left-drag was
+# still orbiting the model, i.e. real mouse events were reaching VTK's
+# trackball despite the filter. These tests drive the REAL MainWindow
+# through QApplication.sendEvent() on the plotter — the path real mouse
+# events take (event filter first, then the plotter widget's own mouse
+# handlers) — and read VTK's own interactor-style state to prove whether
+# VTK saw the gesture: 0 is VTKIS_NONE (idle), anything else means a
+# rotate / pan / spin is in progress. The camera itself cannot move
+# offscreen here (the render window is 0x0 without a GL context), so
+# the style state — not the camera position — is the assertion.
+# Skipped automatically when QtGui cannot be imported (for example a
+# Linux box without libEGL) — the pure-logic tests above cover the same
+# state machine without Qt. They run on Windows.
+def _qt():
+    """Qt names for the wiring tests, imported lazily so this file
+    still collects where QtGui cannot be imported."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    return QEvent, QPointF, Qt, QMouseEvent, QApplication
+
+
+@pytest.fixture(scope="module")
+def wired_window():
+    pytest.importorskip("PySide6.QtGui", reason="QtGui not importable (no libEGL?)")
+    pytest.importorskip("pyvistaqt", reason="pyvistaqt not installed")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _QEvent, _QPointF, _Qt, _QMouseEvent, QApplication = _qt()
+    from ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    win.resize(1440, 900)
+    win.show()
+    win._show_workspace_tab("CAD")
+    app.processEvents()
+    assert win.load_sample_model() is True
+    app.processEvents()
+    # Same stubbed projection as the smoke tests: offscreen Qt has no
+    # GL context, so real projection collapses.
+    def _fake_screens():
+        e1, e2 = win.all_edges[0], win.all_edges[1]
+        screens = [
+            (e1, [(10.0, 50.0, 0.5), (210.0, 50.0, 0.5)]),
+            (e2, [(10.0, 150.0, 0.5), (210.0, 150.0, 0.5)]),
+        ]
+        screens += [(e, []) for e in win.all_edges[2:]]
+        return screens
+    win._project_edges = _fake_screens
+    yield win
+    win.close()
+
+
+def _vtk_state(win):
+    """VTK trackball state: 0 is idle, non-zero is an orbit/pan/spin."""
+    return win.plotter._Iren.GetInteractorStyle().GetState()
+
+
+def _wired_click_point(win):
+    """Qt logical coords of the middle of edge 1's stubbed line."""
+    sx, sy, _rh = win._display_scale()
+    h = max(win.plotter.height(), 1)
+    return (110.0 / sx, h - 50.0 / sy)
+
+
+def _send_mouse(win, etype, x, y, button, buttons, modifiers):
+    _QEvent, QPointF, _Qt, QMouseEvent, QApplication = _qt()
+    pos = QPointF(x, y)
+    QApplication.instance().sendEvent(
+        win.plotter, QMouseEvent(etype, pos, pos, button, buttons, modifiers))
+
+
+def _drag(win, x, y, button, modifiers):
+    """Press + move + release through real Qt delivery, plus a hover
+    move afterwards. Returns (vtk_state_during_drag,
+    vtk_state_after_release)."""
+    QEvent, _QPointF, Qt, _QMouseEvent, QApplication = _qt()
+    _send_mouse(win, QEvent.MouseButtonPress, x, y, button, button, modifiers)
+    during = _vtk_state(win)
+    _send_mouse(win, QEvent.MouseMove, x + 80, y + 60,
+                Qt.NoButton, button, modifiers)
+    _send_mouse(win, QEvent.MouseButtonRelease, x + 80, y + 60,
+                button, Qt.NoButton, modifiers)
+    QApplication.instance().processEvents()
+    _send_mouse(win, QEvent.MouseMove, x + 10, y + 10,
+                Qt.NoButton, Qt.NoButton, modifiers)
+    QApplication.instance().processEvents()
+    return during, _vtk_state(win)
+
+
+def test_viewport_plotter_is_gated_subclass(wired_window):
+    """The plotter must be the _ViewportInteractor subclass whose own
+    mouse handlers gate VTK — not a bare QtInteractor, whose only
+    defence was the event filter."""
+    pytest.importorskip("pyvistaqt", reason="pyvistaqt not installed")
+    from pyvistaqt import QtInteractor
+    win = wired_window
+    assert type(win.plotter).__name__ == "_ViewportInteractor"
+    for name in ("mousePressEvent", "mouseMoveEvent", "mouseReleaseEvent"):
+        assert getattr(type(win.plotter), name) is not getattr(QtInteractor, name)
+
+
+def test_plain_drag_via_real_delivery_never_reaches_vtk(wired_window):
+    """The reported bug, end to end: a plain left-drag delivered the
+    way real mouse events are delivered must leave VTK idle."""
+    _QEvent, _QPointF, Qt, _QMouseEvent, _QApplication = _qt()
+    win = wired_window
+    win._clear_selection()
+    x, y = _wired_click_point(win)
+    during, after = _drag(win, x, y, Qt.LeftButton, Qt.NoModifier)
+    assert during == 0  # VTK never saw the press
+    assert after == 0
+    assert win.selected_edges == []
+
+
+def test_plain_click_via_real_delivery_selects_once(wired_window):
+    """A plain click through real delivery selects the edge — exactly
+    once, even though the decision is consulted twice (filter, then
+    the widget's own handler)."""
+    QEvent, _QPointF, Qt, _QMouseEvent, QApplication = _qt()
+    win = wired_window
+    win._clear_selection()
+    x, y = _wired_click_point(win)
+    _send_mouse(win, QEvent.MouseButtonPress, x, y,
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    _send_mouse(win, QEvent.MouseButtonRelease, x, y,
+                Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+    QApplication.instance().processEvents()
+    assert [e.id for e in win.selected_edges] == ["Edge-01"]
+
+
+def test_ctrl_drag_via_real_delivery_reaches_vtk(wired_window):
+    """Ctrl+left-drag is still let through to VTK (orbit), finishes
+    cleanly on release, and selects nothing."""
+    _QEvent, _QPointF, Qt, _QMouseEvent, _QApplication = _qt()
+    win = wired_window
+    win._clear_selection()
+    x, y = _wired_click_point(win)
+    during, after = _drag(win, x, y, Qt.LeftButton, Qt.ControlModifier)
+    assert during != 0  # VTK took the orbit gesture
+    assert after == 0  # ...and finished it on release
+    assert win.selected_edges == []
+
+
+def test_middle_release_via_real_delivery_finishes_vtk_gesture(wired_window):
+    """Regression: the old release path swallowed a middle-button
+    release, stranding VTK's trackball in PAN so later hover moves
+    moved the model. The release must reach VTK now."""
+    _QEvent, _QPointF, Qt, _QMouseEvent, _QApplication = _qt()
+    win = wired_window
+    x, y = _wired_click_point(win)
+    during, after = _drag(win, x, y, Qt.MiddleButton, Qt.NoModifier)
+    assert during != 0  # VTK took the middle-button pan
+    assert after == 0  # ...and finished it on release
+
+
+def test_select_off_drag_via_real_delivery_finishes_vtk_gesture(wired_window):
+    """With Select off, a plain left-drag must orbit in VTK — and the
+    release must reach VTK, or the trackball is stranded in ROTATE.
+    (Select mode is set directly here: _set_select_mode(False) snaps
+    back on because the Geometry-tab Edge button's toggled lambda
+    always calls _set_select_mode(True) — a separate wiring bug,
+    out of scope for this fix.)"""
+    _QEvent, _QPointF, Qt, _QMouseEvent, _QApplication = _qt()
+    win = wired_window
+    win._select_mode = False
+    try:
+        x, y = _wired_click_point(win)
+        during, after = _drag(win, x, y, Qt.LeftButton, Qt.NoModifier)
+        assert during != 0  # VTK took the orbit gesture
+        assert after == 0  # ...and finished it on release
+    finally:
+        win._select_mode = True
+
+
+def test_drag_starting_from_double_click_never_reaches_vtk(wired_window):
+    """The second press of a double-click arrives as DblClick, not
+    Press, so the state machine never records it. A drag starting
+    there must still leave VTK idle (VTK never saw a press either)."""
+    QEvent, _QPointF, Qt, _QMouseEvent, QApplication = _qt()
+    win = wired_window
+    win._clear_selection()
+    x, y = _wired_click_point(win)
+    _send_mouse(win, QEvent.MouseButtonDblClick, x, y,
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    assert win._interaction._press_button is None  # not recorded
+    _send_mouse(win, QEvent.MouseMove, x + 80, y + 60,
+                Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+    assert _vtk_state(win) == 0
+    _send_mouse(win, QEvent.MouseButtonRelease, x + 80, y + 60,
+                Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+    QApplication.instance().processEvents()
+    assert _vtk_state(win) == 0
+    assert win.selected_edges == []

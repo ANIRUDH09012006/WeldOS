@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from ui.home_screen import BADGE_PROPS
 from ui.icon_rail import IconRail
+from ui.icons import BUTTON_ICON_SIZE, ICON_ON_PRIMARY, icon, icon_qsize
 
 
 class _ClickableFrame(QFrame):
@@ -68,15 +69,20 @@ class ProjectsScreen(QWidget):
         layout.addWidget(sub)
         toolbar = QHBoxLayout()
         self.search_box = QLineEdit()
+        self.search_box.addAction(icon("search"), QLineEdit.LeadingPosition)
         self.search_box.setPlaceholderText("Search projects")
         self.search_box.textChanged.connect(self._apply_filter)
         toolbar.addWidget(self.search_box, stretch=1)
         self._view_group = QButtonGroup(self)
         self._view_group.setExclusive(True)
         self.grid_btn = QPushButton("Grid")
+        self.grid_btn.setIcon(icon("layout-grid"))
+        self.grid_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
         self.grid_btn.setCheckable(True)
         self.grid_btn.setChecked(True)
         self.list_btn = QPushButton("List")
+        self.list_btn.setIcon(icon("list"))
+        self.list_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
         self.list_btn.setCheckable(True)
         self._view_group.addButton(self.grid_btn, 0)
         self._view_group.addButton(self.list_btn, 1)
@@ -85,6 +91,8 @@ class ProjectsScreen(QWidget):
         toolbar.addWidget(self.grid_btn)
         toolbar.addWidget(self.list_btn)
         new_btn = QPushButton("New project")
+        new_btn.setIcon(icon("folder-plus", color=ICON_ON_PRIMARY))
+        new_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
         new_btn.setProperty("primary", True)
         new_btn.setCursor(Qt.PointingHandCursor)
         new_btn.clicked.connect(

@@ -59,7 +59,7 @@ QStatusBar { background: #1a1d21; color: #9aa0a6; font-size: 11px; border-top: 1
 /* Buttons */
 QPushButton {
     background: #2d2d2d; border: 1px solid #2a2e33; border-radius: 4px;
-    padding: 6px 12px; font-size: 12px; color: #ffffff;
+    padding: 6px 12px; font-size: 12px; color: #ffffff; min-height: 32px;
 }
 QPushButton:hover { border-color: #0e70c0; }
 QPushButton:disabled { color: #6b7280; background: #1a1d21; }
@@ -93,7 +93,7 @@ QMenu::item:disabled { color: #6b7280; }
 QWidget[tabBar="true"] { background: #121417; border-bottom: 1px solid #2a2e33; }
 QPushButton[screenTab="true"] {
     background: transparent; border: none; border-bottom: 2px solid transparent;
-    padding: 8px 12px; font-size: 12px; color: #9aa0a6; border-radius: 0;
+    padding: 10px 14px; font-size: 12px; color: #9aa0a6; border-radius: 0;
 }
 QPushButton[screenTab="true"]:hover { color: #ffffff; }
 QPushButton[screenTab="true"]:checked { color: #ffffff; border-bottom-color: #0e70c0; font-weight: bold; }
@@ -104,12 +104,12 @@ QLabel[cellBadge="true"] {
 
 /* Left icon rail (Home / Projects / Robot Library / Settings) */
 QWidget[iconRail="true"] { background: #121417; border-right: 1px solid #2a2e33; }
-QPushButton[iconNav="true"] {
+QToolButton[iconNav="true"] {
     background: transparent; border: none; border-left: 3px solid transparent;
-    padding: 8px 10px; font-size: 12px; color: #9aa0a6; border-radius: 0;
+    padding: 10px 6px; font-size: 12px; color: #9aa0a6; border-radius: 0;
 }
-QPushButton[iconNav="true"]:hover { background: #1a1d21; color: #ffffff; }
-QPushButton[iconNav="true"]:checked { background: #1a1d21; border-left-color: #0e70c0; color: #ffffff; font-weight: bold; }
+QToolButton[iconNav="true"]:hover { background: #1a1d21; color: #ffffff; }
+QToolButton[iconNav="true"]:checked { background: #1a1d21; border-left-color: #0e70c0; color: #ffffff; font-weight: bold; }
 
 /* Ribbon */
 QWidget[ribbon="true"] { background: #2d2d2d; border-bottom: 1px solid #2a2e33; }
@@ -117,7 +117,7 @@ QFrame[ribbonGroup="true"] { background: #2d2d2d; border: none; border-right: 1p
 QLabel[ribbonGroupLabel="true"] { font-size: 10px; color: #9aa0a6; }
 QPushButton[ribbonButton="true"] {
     background: #2d2d2d; border: 1px solid transparent; border-radius: 4px;
-    padding: 4px 8px; font-size: 11px; color: #ffffff; min-width: 56px;
+    padding: 6px 8px; font-size: 11px; color: #ffffff; min-width: 64px; min-height: 56px;
 }
 QPushButton[ribbonButton="true"]:hover { background: #1e2a35; border-color: #2a2e33; }
 QPushButton[ribbonButton="true"]:checked { background: #1e2a35; border-color: #0e70c0; color: #0e70c0; }
@@ -133,7 +133,7 @@ QTreeWidget::item:selected, QListWidget::item:selected {
 }
 QTreeWidget::item:hover, QListWidget::item:hover { background: #1a1d21; }
 QTabWidget::pane { border: 1px solid #2a2e33; background: #2d2d2d; }
-QTabBar::tab { padding: 6px 12px; background: #1a1d21; border: 1px solid #2a2e33; font-size: 12px; color: #9aa0a6; }
+QTabBar::tab { padding: 8px 14px; background: #1a1d21; border: 1px solid #2a2e33; font-size: 12px; color: #9aa0a6; }
 QTabBar::tab:selected { background: #2d2d2d; border-bottom-color: #2d2d2d; color: #0e70c0; font-weight: bold; }
 QFrame[panel="true"] { background: #2d2d2d; }
 QWidget[panel="true"] { background: #2d2d2d; }
@@ -189,18 +189,18 @@ QFrame[viewCube="true"] { background: rgba(26, 29, 33, 0.92); border: 1px solid 
 QFrame[viewCube="true"] QPushButton { padding: 3px 8px; font-size: 11px; }
 QPushButton[viewBtn="true"] {
     background: #2d2d2d; border: 1px solid #2a2e33; border-radius: 4px;
-    padding: 3px 8px; font-size: 11px; min-width: 34px; color: #ffffff;
+    padding: 6px 10px; font-size: 11px; min-width: 34px; color: #ffffff;
 }
 QPushButton[viewBtn="true"]:checked { background: #0e70c0; color: #ffffff; border-color: #0e70c0; }
 QPushButton[layerChip="true"] {
     background: #2d2d2d; border: 1px solid #2a2e33; border-radius: 10px;
-    padding: 3px 10px; font-size: 11px; color: #ffffff;
+    padding: 6px 12px; font-size: 11px; color: #ffffff;
 }
 QPushButton[layerChip="true"]:checked { background: #1e2a35; border-color: #0e70c0; color: #0e70c0; }
 
 /* Timeline */
 QFrame[timeline="true"] { background: #1a1d21; border-top: 1px solid #2a2e33; }
-QPushButton[transport="true"] { padding: 4px 10px; font-size: 12px; }
+QPushButton[transport="true"] { padding: 6px 12px; font-size: 12px; }
 QPushButton[speedBtn="true"] {
     background: #2d2d2d; border: 1px solid #2a2e33; border-radius: 3px;
     padding: 3px 8px; font-size: 11px; color: #ffffff;

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.icon_rail import IconRail
+from ui.icons import BUTTON_ICON_SIZE, ICON_GREEN, ICON_ON_PRIMARY, icon, icon_qsize, pixmap
 
 # reach_mm / payload_kg / repeatability_mm are the design's figures.
 ROBOT_MODELS = (
@@ -91,6 +92,9 @@ class RobotLibraryScreen(QWidget):
         self._filter_buttons = {}
         for i, name in enumerate(("All", "Cobots", "Industrial")):
             btn = QPushButton(name)
+            btn.setIcon(icon({"All": "list", "Cobots": "bot",
+                             "Industrial": "box"}[name]))
+            btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
             btn.setCheckable(True)
             btn.setChecked(name == "All")
             self._filter_group.addButton(btn, i)
@@ -135,6 +139,8 @@ class RobotLibraryScreen(QWidget):
         scroll.setWidget(grid_widget)
         layout.addWidget(scroll, stretch=1)
         self.use_button = QPushButton("Use selected (1)")
+        self.use_button.setIcon(icon("check", color=ICON_ON_PRIMARY))
+        self.use_button.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
         self.use_button.setProperty("primary", True)
         self.use_button.setCursor(Qt.PointingHandCursor)
         self.use_button.clicked.connect(self._on_use_selected)
@@ -170,10 +176,26 @@ class RobotLibraryScreen(QWidget):
         specs.setProperty("muted", True)
         layout.addWidget(specs)
         layout.addStretch(1)
-        selected_label = QLabel("✓ Selected")
+        selected_row = QHBoxLayout()
+        selected_row.setContentsMargins(0, 0, 0, 0)
+        selected_row.setSpacing(6)
+        selected_icon = QLabel()
+        # Chose 24 px (BUTTON_ICON_SIZE), not the 20 px floor: the
+        # selected row sits in a roomy 128 px card with a stretch
+        # above it, so the larger mark fits without crowding.
+        selected_icon.setPixmap(
+            pixmap("check", BUTTON_ICON_SIZE, color=ICON_GREEN))
+        selected_icon.setVisible(model is self._selected)
+        selected_row.addWidget(selected_icon)
+        selected_label = QLabel("Selected")
         selected_label.setStyleSheet("font-weight: bold;")
         selected_label.setVisible(model is self._selected)
-        layout.addWidget(selected_label)
+        selected_row.addWidget(selected_label)
+        selected_row.addStretch(1)
+        # The icon label rides with the text label: _select()
+        # toggles both via this attribute.
+        selected_label._icon_label = selected_icon
+        layout.addLayout(selected_row)
         card.clicked.connect(lambda m=model: self._select(m))
         return (card, model, selected_label)
 
@@ -182,6 +204,9 @@ class RobotLibraryScreen(QWidget):
         self._selected = model
         for _card, m, selected_label in self._cards:
             selected_label.setVisible(m is model)
+            _icon_label = getattr(selected_label, "_icon_label", None)
+            if _icon_label is not None:
+                _icon_label.setVisible(m is model)
 
     def selected_model(self) -> dict:
         """The currently selected robot model dict."""

@@ -17,8 +17,13 @@ faked. In particular:
 """
 from pathlib import Path
 
+from ui.icons import (
+    BUTTON_ICON_SIZE, ICON_ON_PRIMARY, SMALL_ICON_SIZE, TRANSPORT_ICON_SIZE,
+    icon, icon_qsize,
+)
+
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHeaderView,
     QHBoxLayout, QLabel,
@@ -163,7 +168,10 @@ class FlowScreen(QWidget):
         rail_layout = QHBoxLayout(rail)
         rail_layout.setContentsMargins(8, 0, 8, 0)
         rail_layout.setSpacing(4)
-        back = QPushButton("← Workspace")
+        back = QPushButton("Workspace")
+        back.setIcon(icon("arrow-left"))
+        back.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        back.setMinimumHeight(40)
         back.clicked.connect(lambda: self.controller.show_workspace("CAD"))
         rail_layout.addWidget(back)
         self._step_buttons = []
@@ -195,10 +203,16 @@ class FlowScreen(QWidget):
         self.step_label = QLabel("Step 1 of 8")
         footer_layout.addWidget(self.step_label)
         footer_layout.addStretch()
-        self.back_button = QPushButton("← Back")
+        self.back_button = QPushButton("Back")
+        self.back_button.setIcon(icon("arrow-left"))
+        self.back_button.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        self.back_button.setMinimumHeight(40)
         self.back_button.clicked.connect(self._go_back)
         footer_layout.addWidget(self.back_button)
         self.next_button = QPushButton("Next: Weld Detection")
+        self.next_button.setIcon(icon("arrow-right", color=ICON_ON_PRIMARY))
+        self.next_button.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        self.next_button.setMinimumHeight(40)
         self.next_button.setProperty("primary", True)
         self.next_button.clicked.connect(self._go_next)
         footer_layout.addWidget(self.next_button)
@@ -252,8 +266,12 @@ class FlowScreen(QWidget):
             False,  # deployment never completes in Part 1
         ]
         for i, btn in enumerate(self._step_buttons):
-            mark = "✓ " if done[i] and i != self._current else ""
-            btn.setText(f"{mark}{i + 1}. {STEP_NAMES[i]}")
+            btn.setText(f"{i + 1}. {STEP_NAMES[i]}")
+            # Done steps get a Lucide check icon; the current step
+            # shows none, so the check never reads as "current".
+            btn.setIcon(icon("check") if done[i] and i != self._current
+                        else QIcon())
+            btn.setIconSize(icon_qsize(SMALL_ICON_SIZE))
 
     def _params_ok(self) -> bool:
         try:
@@ -328,6 +346,9 @@ class FlowScreen(QWidget):
     def _step_import(self) -> QWidget:
         left, ll = self._panel("SOURCE", 300)
         browse = QPushButton("Browse…")
+        browse.setIcon(icon("folder-open", color=ICON_ON_PRIMARY))
+        browse.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        browse.setMinimumHeight(40)
         browse.setProperty("primary", True)
         browse.clicked.connect(self.controller.open_cad)
         ll.addWidget(browse)
@@ -386,6 +407,9 @@ class FlowScreen(QWidget):
         rl.addWidget(self.import_heal)
         rl.addWidget(self.import_merge)
         apply_btn = QPushButton("Apply settings")
+        apply_btn.setIcon(icon("check"))
+        apply_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        apply_btn.setMinimumHeight(40)
         apply_btn.clicked.connect(self._apply_import_settings)
         rl.addWidget(apply_btn)
         rl.addWidget(self._section("MODEL STATISTICS"))
@@ -447,7 +471,7 @@ class FlowScreen(QWidget):
             f"Bounding box {' × '.join(str(v) for v in stats['bbox'])} mm\n"
             f"Volume {vol} · Mass (S355) {mass}")
         self.import_validation_label.setText("\n".join(
-            f"{'✓' if ok else '✗'} {text}" for ok, text in stats["checks"]))
+            f"{'OK' if ok else 'FAIL'}: {text}" for ok, text in stats["checks"]))
 
     # ==================================================================
     # Step 2 — Weld Detection
@@ -479,6 +503,9 @@ class FlowScreen(QWidget):
             self.detect_joints[joint] = check
             ll.addWidget(check)
         run_btn = QPushButton("Run detection")
+        run_btn.setIcon(icon("scan-search", color=ICON_ON_PRIMARY))
+        run_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        run_btn.setMinimumHeight(40)
         run_btn.setProperty("primary", True)
         run_btn.clicked.connect(self._run_detection)
         ll.addWidget(run_btn)
@@ -675,6 +702,9 @@ class FlowScreen(QWidget):
         for preset in ("Steel 3-6 mm fillet", "Steel 6-10 mm fillet",
                        "Stainless 3 mm"):
             btn = QPushButton(preset)
+            btn.setIcon(icon("flame"))
+            btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+            btn.setMinimumHeight(40)
             btn.clicked.connect(
                 lambda _c, p=preset: self._apply_preset(p))
             ll.addWidget(btn)
@@ -862,6 +892,9 @@ class FlowScreen(QWidget):
         ll.addWidget(QLabel("Singularity margin (deg)"))
         ll.addWidget(self.path_margin)
         regen = QPushButton("Regenerate path")
+        regen.setIcon(icon("rotate-ccw", color=ICON_ON_PRIMARY))
+        regen.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        regen.setMinimumHeight(40)
         regen.setProperty("primary", True)
         regen.clicked.connect(self._regenerate_path)
         ll.addWidget(regen)
@@ -885,9 +918,13 @@ class FlowScreen(QWidget):
         self.seq_list = QListWidget()
         rl.addWidget(self.seq_list)
         seq_btns = QHBoxLayout()
-        up_btn = QPushButton("↑ Up")
+        up_btn = QPushButton("Up")
+        up_btn.setIcon(icon("arrow-up"))
+        up_btn.setIconSize(icon_qsize(SMALL_ICON_SIZE))
         up_btn.clicked.connect(lambda: self._move_sequence(-1))
-        down_btn = QPushButton("↓ Down")
+        down_btn = QPushButton("Down")
+        down_btn.setIcon(icon("arrow-down"))
+        down_btn.setIconSize(icon_qsize(SMALL_ICON_SIZE))
         down_btn.clicked.connect(lambda: self._move_sequence(1))
         seq_btns.addWidget(up_btn)
         seq_btns.addWidget(down_btn)
@@ -1005,9 +1042,15 @@ class FlowScreen(QWidget):
             "playhead advances. This is a path preview, not a physics "
             "simulation: no robot model, no collision checking."))
         play_row = QHBoxLayout()
-        self.sim_play_btn = QPushButton("▶ Simulate")
+        self.sim_play_btn = QPushButton("Simulate")
+        self.sim_play_btn.setIcon(icon("play"))
+        self.sim_play_btn.setIconSize(icon_qsize(TRANSPORT_ICON_SIZE))
+        self.sim_play_btn.setMinimumHeight(44)
         self.sim_play_btn.clicked.connect(self.controller._start_playback)
-        self.sim_reset_btn = QPushButton("↺ Reset")
+        self.sim_reset_btn = QPushButton("Reset")
+        self.sim_reset_btn.setIcon(icon("rotate-ccw"))
+        self.sim_reset_btn.setIconSize(icon_qsize(TRANSPORT_ICON_SIZE))
+        self.sim_reset_btn.setMinimumHeight(44)
         self.sim_reset_btn.clicked.connect(self.controller._reset_playback)
         play_row.addWidget(self.sim_play_btn)
         play_row.addWidget(self.sim_reset_btn)
@@ -1095,7 +1138,8 @@ class FlowScreen(QWidget):
         playing = state["playing"]
         self.sim_badge.setText("PLAYING" if playing else "PAUSED")
         self._set_badge(self.sim_badge, "green" if playing else "grey")
-        self.sim_play_btn.setText("⏸ Pause" if playing else "▶ Simulate")
+        self.sim_play_btn.setText("Pause" if playing else "Simulate")
+        self.sim_play_btn.setIcon(icon("pause" if playing else "play"))
 
     # ==================================================================
     # Step 7 — Collision Detection
@@ -1103,6 +1147,9 @@ class FlowScreen(QWidget):
     def _step_collision(self) -> QWidget:
         left, ll = self._panel("INTERFERENCE RESULTS", 300)
         rerun = QPushButton("Re-run check")
+        rerun.setIcon(icon("rotate-ccw", color=ICON_ON_PRIMARY))
+        rerun.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        rerun.setMinimumHeight(40)
         rerun.setProperty("primary", True)
         rerun.clicked.connect(self._refresh_collision)
         ll.addWidget(rerun)
@@ -1147,10 +1194,19 @@ class FlowScreen(QWidget):
         rl.addWidget(self.col_issues)
         rl.addWidget(self._section("SUGGESTED FIXES"))
         fix1 = QPushButton("Raise approach height by 20 mm")
+        fix1.setIcon(icon("arrow-up"))
+        fix1.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        fix1.setMinimumHeight(40)
         fix1.clicked.connect(self._fix_raise_approach)
         fix2 = QPushButton("Rotate torch work angle to 50 deg")
+        fix2.setIcon(icon("angle"))
+        fix2.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        fix2.setMinimumHeight(40)
         fix2.clicked.connect(self._fix_work_angle)
         fix3 = QPushButton("Insert via-point before W-05")
+        fix3.setIcon(icon("map-pin"))
+        fix3.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        fix3.setMinimumHeight(40)
         fix3.clicked.connect(lambda: self.controller._part2("Insert Via-Point"))
         for btn in (fix1, fix2, fix3):
             rl.addWidget(btn)
@@ -1228,6 +1284,9 @@ class FlowScreen(QWidget):
         ll.addWidget(self.deploy_proto)
         ll.addWidget(QLabel("Firmware —"))
         test_btn = QPushButton("Test connection")
+        test_btn.setIcon(icon("circle-dot"))
+        test_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        test_btn.setMinimumHeight(40)
         test_btn.clicked.connect(lambda: self.controller._part2("Test Connection"))
         ll.addWidget(test_btn)
         ll.addWidget(self._section("PRE-FLIGHT"))
@@ -1242,6 +1301,9 @@ class FlowScreen(QWidget):
         self.script_editor.setFont(QFont("Consolas", 10))
         cl.addWidget(self.script_editor, stretch=1)
         export_btn = QPushButton("Export file")
+        export_btn.setIcon(icon("download"))
+        export_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        export_btn.setMinimumHeight(40)
         export_btn.clicked.connect(self.controller.export_robot_program)
         cl.addWidget(export_btn)
 
@@ -1262,6 +1324,9 @@ class FlowScreen(QWidget):
         self.deploy_confirm.toggled.connect(self._deploy_confirm_changed)
         rl.addWidget(self.deploy_confirm)
         self.deploy_button = QPushButton("Deploy to robot")
+        self.deploy_button.setIcon(icon("rocket", color=ICON_ON_PRIMARY))
+        self.deploy_button.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        self.deploy_button.setMinimumHeight(40)
         self.deploy_button.setProperty("primary", True)
         self.deploy_button.setEnabled(False)
         self.deploy_button.clicked.connect(
@@ -1278,12 +1343,11 @@ class FlowScreen(QWidget):
     def _refresh_deployment(self):
         state = self.controller.flow_deployment_state()
         lines = [
-            f"{'✓' if state['sim_done'] else '○'} Simulation completed",
-            f"{'!' if state['collision_open'] else '✓'} Collision check, "
-            f"{state['collision_open']} open issue(s)"
-            if state['collision_open'] else "✓ Reach check passed",
-            f"{'✓' if state['params_ok'] else '!'} Weld parameters approved",
-            f"{'✓' if state['operator_certified'] else '○'} Operator certified",
+            f"{'Done' if state['sim_done'] else 'Pending'}: Simulation completed",
+            f"{state['collision_open']} open collision issue(s)"
+            if state['collision_open'] else "Done: Reach check passed",
+            f"{'Done' if state['params_ok'] else 'Open'}: Weld parameters approved",
+            f"{'Done' if state['operator_certified'] else 'Pending'}: Operator certified",
         ]
         self.preflight_label.setText("\n".join(lines))
         self.deploy_confirm.blockSignals(True)

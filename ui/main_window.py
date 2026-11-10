@@ -13,13 +13,14 @@ five screens:
               bottom timeline with playback
   Flow      — an 8-step workflow wizard (CAD Import ... Deployment)
 
-The dark design's Workspace tabs are CAD, Geometry, Path
-Generation, Simulation, Optimization and Robot — there is no Weld
-Detection tab, so its Part 1 tools (Pick Edge, Auto Detect, Select
-All, Clear) live in the CAD tab ribbon instead. The Optimization
-tab and the separate CAD/Geometry tabs are kept exactly as in the
-shared design (Anirudh's Figma prompt to remove/combine them was
-never applied — AI credits exhausted).
+The dark design's Workspace tabs were CAD, Geometry, Path
+Generation, Simulation, Optimization and Robot — the Geometry
+and Optimization tabs were removed 2026-11-10 (feedback fix):
+Geometry's only real tool (Pick Edge) already lives in the CAD
+ribbon and Optimization's tools were Part 2 placeholders, except
+Reposition Base, which is kept on the Robot ribbon. There is no
+Weld Detection tab, so its Part 1 tools (Pick Edge, Auto Detect,
+Select All, Clear) live in the CAD tab ribbon instead.
 
 Part 1 is CAD import, edge selection and coordinate export, so the
 screens that need a robot connection, simulation or collision
@@ -61,15 +62,16 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QEvent, Qt, QSettings, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QProgressBar, QPushButton, QSlider, QSpinBox, QSplitter, QStackedWidget,
+    QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QStackedWidget,
     QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from cad.faces import build_faces, pick_face_on_screen, project_faces_to_screen
 from cad.geometry import transform_edge, transform_point
 from cad.loader import load_cad
 from cad.picking import (
@@ -84,6 +86,10 @@ from robot.driver import SimulatedRobotDriver
 from robot.kinematics import can_reach
 from robot.trajectory import generate_job_moves, job_totals
 from robot.ur12e import UR12e
+from ui.icons import (
+    BUTTON_ICON_SIZE, ICON_ON_PRIMARY, RIBBON_ICON_SIZE, SMALL_ICON_SIZE,
+    TAB_ICON_SIZE, TRANSPORT_ICON_SIZE, icon, icon_for, icon_qsize,
+)
 from ui.theme import WELDOS_QSS
 from ui.timeline import TimelineWidget, format_time
 from ui.projects_screen import ProjectsScreen
@@ -140,8 +146,8 @@ MESH_COLOR = "#9AA0A6"
 # Ribbon tabs, in the design's order. "Home" switches screens;
 # the rest switch the ribbon page on the Workspace. The dark design
 # has no Weld Detection tab — its tools live in the CAD ribbon.
-WORKSPACE_TABS = ("Home", "CAD", "Geometry",
-                  "Path Generation", "Simulation", "Optimization", "Robot")
+WORKSPACE_TABS = ("Home", "CAD",
+                  "Path Generation", "Simulation", "Robot")
 FLOW_STEPS = ("CAD Import", "Weld Detection", "Robot Configuration",
               "Welding Parameters", "Path Generation", "Simulation",
               "Collision Detection", "Robot Deployment")
@@ -179,6 +185,21 @@ class MainWindow(QMainWindow):
         self.resize(1440, 900)
         self.setStyleSheet(WELDOS_QSS)
         self.setAcceptDrops(True)
+        # App icon (feedback fix, item 6): the WeldOS .ico, resolved
+        # relative to this file so it works from any working directory.
+        _app_icon = Path(__file__).resolve().parent / "icons" / "weldos.ico"
+        if _app_icon.is_file():
+            self.setWindowIcon(QIcon(str(_app_icon)))
+        # App icon (feedback fix, item 6): the WeldOS .ico, resolved
+        # relative to this file so it works from any working directory.
+        _app_icon = Path(__file__).resolve().parent / "icons" / "weldos.ico"
+        if _app_icon.is_file():
+            self.setWindowIcon(QIcon(str(_app_icon)))
+        # App icon (feedback fix, item 6): the WeldOS .ico, resolved
+        # relative to this file so it works from any working directory.
+        _app_icon = Path(__file__).resolve().parent / "icons" / "weldos.ico"
+        if _app_icon.is_file():
+            self.setWindowIcon(QIcon(str(_app_icon)))
         # -- model state ------------------------------------------------
         self.current_file: Path | None = None
         self.current_mesh = None
@@ -191,6 +212,10 @@ class MainWindow(QMainWindow):
         self.sampled_points_count = 0
         self._updating_edge_list = False
         self._select_mode = True
+        self._pick_mode = "edge"  # "edge" | "face" — CAD ribbon mode
+        self._face_set = None  # cad.faces.FaceSet for the loaded model
+        self._hover_face = None
+        self._hover_face_edge_ids: list = []
         self._hover_edge = None
         self._hidden_edge_ids: set = set()
         self._model_visible = True
@@ -254,7 +279,13 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(8, 0, 8, 0)
         layout.setSpacing(8)
-        logo = QLabel("W")
+        logo = QLabel()
+        _logo_png = Path(__file__).resolve().parent / "icons" / "weldos.png"
+        if _logo_png.is_file():
+            logo.setPixmap(QPixmap(str(_logo_png)).scaled(
+                28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:  # pragma: no cover - bundled icon missing
+            logo.setText("W")
         logo.setProperty("logoTile", True)
         layout.addWidget(logo)
         name = QLabel("WELDOS")
@@ -336,6 +367,16 @@ class MainWindow(QMainWindow):
         help_menu.addAction("Documentation  F1", self._open_documentation)
         help_menu.addAction("Keyboard Shortcuts", self._show_shortcuts)
         help_menu.addAction("About WeldOS", self._show_about)
+        # Icons on the menu actions (feedback fix, item 5): the
+        # label before any "  Ctrl+…" suffix / trailing ellipsis
+        # is looked up in ui/icons.py; unmapped actions stay plain.
+        for _menu in (file_menu, edit_menu, view_menu, tools_menu,
+                    settings_menu, help_menu):
+            for _act in _menu.actions():
+                _name = _act.text().split("  ")[0].rstrip("…")
+                _icn = icon_for(_name)
+                if not _icn.isNull():
+                    _act.setIcon(_icn)
         return menu_bar
 
     def _build_screens(self):
@@ -535,6 +576,12 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._build_viewport())
         splitter.addWidget(self._build_right_panel())
         splitter.setSizes([240, 780, 320])
+        # The workspace area must keep a usable height: the bottom
+        # timeline panel is capped (see _build_timeline_panel), so
+        # expanding it cannot squeeze Browser / viewport / right
+        # panel to nothing.
+        splitter.setMinimumHeight(240)
+        self._workspace_splitter = splitter
         layout.addWidget(splitter, stretch=1)
         layout.addWidget(self._build_timeline_panel())
         return page
@@ -549,6 +596,11 @@ class MainWindow(QMainWindow):
         group = QButtonGroup(self)
         for name in WORKSPACE_TABS:
             btn = QPushButton(name)
+            btn.setIcon(icon_for(name))
+            btn.setIconSize(icon_qsize(TAB_ICON_SIZE))
+            # 28 px icon + 8 px QSS padding top/bottom: floor the
+            # height so the icon is never clipped.
+            btn.setMinimumHeight(44)
             btn.setProperty("screenTab", True)
             btn.setCheckable(True)
             group.addButton(btn)
@@ -557,7 +609,10 @@ class MainWindow(QMainWindow):
                 lambda _checked, n=name: self._on_workspace_tab(n))
             layout.addWidget(btn)
         layout.addStretch()
-        flow_btn = QPushButton("Workflow screens ▾")
+        flow_btn = QPushButton("Workflow screens")
+        flow_btn.setIcon(icon("chevron-down"))
+        flow_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        flow_btn.setMinimumHeight(40)
         flow_btn.setToolTip("Open the 8-step workflow wizard")
         menu = QMenu(flow_btn)
         for i, step in enumerate(FLOW_STEPS):
@@ -587,9 +642,8 @@ class MainWindow(QMainWindow):
                 self._set_doc_title(f"{self.current_file.name} (saved)")
             else:
                 self._set_doc_title("Untitled")
-        pages = {"CAD": 0, "Geometry": 1,
-                 "Path Generation": 2, "Simulation": 3,
-                 "Optimization": 4, "Robot": 5}
+        pages = {"CAD": 0,
+                 "Path Generation": 1, "Simulation": 2, "Robot": 3}
         if name in pages:
             self.ribbon_stack.setCurrentIndex(pages[name])
         # The design shows the matching right-panel tab per screen.
@@ -602,7 +656,17 @@ class MainWindow(QMainWindow):
 
     # -- ribbon ---------------------------------------------------------
     def _ribbon_button(self, text, slot, checkable=False, checked=False):
-        btn = QPushButton(text)
+        # Icon + label (feedback fix, item 5): the label is the text
+        # after any legacy glyph line; the icon comes from
+        # ui/icons.py (bundled Lucide). Icon sits next to the label.
+        label = text.split("\n")[-1].strip()
+        btn = QPushButton(label)
+        btn.setIcon(icon_for(label))
+        btn.setIconSize(icon_qsize(RIBBON_ICON_SIZE))
+        # 32 px icon: floor the height well above icon + QSS
+        # padding so icon + label fit without clipping. (The icon
+        # sits left of the label — QPushButton default — not above it.)
+        btn.setMinimumHeight(64)
         btn.setProperty("ribbonButton", True)
         if checkable:
             btn.setCheckable(True)
@@ -653,70 +717,54 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         self.ribbon_stack = QStackedWidget()
         self.select_button = self._ribbon_button(
-            "⬢\nPick Edge", self._set_select_mode,
+            "Pick Edge", self._set_select_mode,
             checkable=True, checked=True)
-        self.labels_button = self._ribbon_button(
-            "🏷\nLabels", self._toggle_labels,
-            checkable=True, checked=True)
+        self.face_button = self._ribbon_button(
+            "Pick Face", self._set_face_mode,
+            checkable=True, checked=False)
         self.trajectory_button = self._ribbon_button(
-            "〰\nTrajectory", self._toggle_trajectory_layer,
+            "Trajectory", self._toggle_trajectory_layer,
             checkable=True, checked=True)
         self.ribbon_stack.addWidget(self._ribbon_page([
             ("Import", [
-                self._ribbon_button("📂\nImport CAD", self.open_cad),
-                self._ribbon_button("🧩\nLoad Sample", self.load_sample_model),
+                self._ribbon_button("Import CAD", self.open_cad),
+                self._ribbon_button("Load Sample", self.load_sample_model),
             ]),
             # The dark design has no Weld Detection tab — its Part 1
             # tools (Pick Edge, Auto Detect, Select All, Clear) live
             # here in the CAD ribbon instead.
             ("Detect", [
-                self._ribbon_button("🔍\nAuto Detect", self._auto_detect),
+                self._ribbon_button("Auto Detect", self._auto_detect),
                 self.select_button,
-                self._ribbon_button("☑\nSelect All", self._select_all_edges),
-                self._ribbon_button("✕\nClear", self._clear_selection),
+                self.face_button,
+                self._ribbon_button("Select All", self._select_all_edges),
+                self._ribbon_button("Clear", self._clear_selection),
             ]),
             ("Classify", [
-                self._ribbon_button("🏷\nSeam Type", self._focus_seam_type),
-                self._ribbon_button("✓\nVerify", self._check_reach),
-                self.labels_button,
+                self._ribbon_button("Seam Type", self._focus_seam_type),
+                self._ribbon_button("Verify", self._check_reach),
             ]),
             ("Modify", [
-                self._ribbon_button("↔\nMove Model", self._show_move_dialog),
-                self._part2_btn("⇄\nAlign", "Align"),
-                self._part2_btn("✂\nSection", "Section View"),
+                self._ribbon_button("Move Model", self._show_move_dialog),
             ]),
             ("Inspect", [
-                self._ribbon_button("📏\nMeasure", self._measure_selected),
-                self._ribbon_button("🧱\nMaterial", lambda: self.right_tabs.setCurrentIndex(1)),
+                self._ribbon_button("Measure", self._measure_selected),
+                self._ribbon_button("Material", lambda: self.right_tabs.setCurrentIndex(1)),
             ]),
         ]))
-        self.geometry_edge_button = self._ribbon_button(
-            "⬢\nEdge", lambda: self._set_select_mode(True),
-            checkable=True, checked=True)
-        self.ribbon_stack.addWidget(self._ribbon_page([
-            ("Select", [
-                self.geometry_edge_button,
-                self._part2_btn("▭\nFace", "Face Selection"),
-                self._part2_btn("🧊\nBody", "Body Selection"),
-            ]),
-            ("Repair", [
-                self._part2_btn("🩹\nHeal Model", "Heal Model"),
-                self._part2_btn("⇔\nOffset", "Offset"),
-                self._part2_btn("🪞\nMirror", "Mirror"),
-            ]),
-            ("Recognise", [
-                self._part2_btn("✦\nFeatures", "Feature Recognition"),
-            ]),
-        ]))
+        # No Geometry tab (removed 2026-11-10, feedback fix): its
+        # only real tool was Edge select, already in the CAD ribbon
+        # as Pick Edge; Face select is the real item-2 feature
+        # above, and the rest were Part 2 placeholders.
         self.ribbon_stack.addWidget(self._ribbon_page([
             ("Generate", [
-                self._ribbon_button("⚙\nGenerate Path", self.generate_path),
-                self._ribbon_button("☰\nSequence", lambda: self.show_flow(4)),
+                self._ribbon_button("Generate Path", self.generate_path),
+                self._ribbon_button("Sequence", lambda: self.show_flow(4)),
             ]),
             ("Torch", [
-                self._ribbon_button("∠\nTorch Angle", lambda: self.right_tabs.setCurrentIndex(1)),
-                self._ribbon_button("↪\nLead In/Out", lambda: self.show_flow(4)),
-                self._ribbon_button("〰\nWeave", lambda: self.right_tabs.setCurrentIndex(1)),
+                self._ribbon_button("Torch Angle", lambda: self.right_tabs.setCurrentIndex(1)),
+                self._ribbon_button("Lead In/Out", lambda: self.show_flow(4)),
+                self._ribbon_button("Weave", lambda: self.right_tabs.setCurrentIndex(1)),
             ]),
             ("Display", [
                 self.trajectory_button,
@@ -724,41 +772,34 @@ class MainWindow(QMainWindow):
         ]))
         self.ribbon_stack.addWidget(self._ribbon_page([
             ("Run", [
-                self._ribbon_button("▶\nSimulate", self._start_playback),
-                self._ribbon_button("↺\nReset", self._reset_playback),
-                self._part2_btn("●\nRecord", "Record Simulation"),
+                self._ribbon_button("Simulate", self._start_playback),
+                self._ribbon_button("Reset", self._reset_playback),
+                self._part2_btn("Record", "Record Simulation"),
             ]),
             ("Verify", [
-                self._part2_btn("💥\nCollision Check", "Collision Check"),
-                self._ribbon_button("📍\nReach Map", self._check_reach),
+                self._part2_btn("Collision Check", "Collision Check"),
+                self._ribbon_button("Reach Map", self._check_reach),
             ]),
             ("Analyse", [
-                self._part2_btn("📊\nFull Simulation", "Full Simulation"),
+                self._part2_btn("Full Simulation", "Full Simulation"),
             ]),
         ]))
-        self.ribbon_stack.addWidget(self._ribbon_page([
-            ("Sequence", [
-                self._part2_btn("⇅\nOptimise Order", "Optimise Order"),
-                self._part2_btn("⏱\nCycle Time", "Cycle Time Optimisation"),
-            ]),
-            ("Robot", [
-                self._ribbon_button("📍\nReposition Base", lambda: self.right_tabs.setCurrentIndex(2)),
-                self._part2_btn("🦾\nJoint Travel", "Joint Travel"),
-                self._part2_btn("⚠\nSingularities", "Singularity Check"),
-            ]),
-        ]))
+        # No Optimization tab (removed 2026-11-10, feedback fix):
+        # its tools were all Part 2 placeholders except Reposition
+        # Base, which is kept on the Robot ribbon below.
         self.ribbon_stack.addWidget(self._ribbon_page([
             ("Setup", [
-                self._ribbon_button("🤖\nSelect Robot", lambda: self.right_tabs.setCurrentIndex(2)),
-                self._ribbon_button("📍\nPlace Base", lambda: self.right_tabs.setCurrentIndex(2)),
-                self._ribbon_button("🎯\nTCP", lambda: self.right_tabs.setCurrentIndex(2)),
+                self._ribbon_button("Select Robot", lambda: self.right_tabs.setCurrentIndex(2)),
+                self._ribbon_button("Place Base", lambda: self.right_tabs.setCurrentIndex(2)),
+                self._ribbon_button("Reposition Base", lambda: self.right_tabs.setCurrentIndex(2)),
+                self._ribbon_button("TCP", lambda: self.right_tabs.setCurrentIndex(2)),
             ]),
             ("Process", [
-                self._ribbon_button("🔥\nWeld Parameters", lambda: self.right_tabs.setCurrentIndex(1)),
-                self._part2_btn("🕹\nJog", "Jog Robot"),
+                self._ribbon_button("Weld Parameters", lambda: self.right_tabs.setCurrentIndex(1)),
+                self._part2_btn("Jog", "Jog Robot"),
             ]),
             ("Output", [
-                self._part2_btn("🚀\nDeploy", "Deploy to Robot"),
+                self._part2_btn("Deploy", "Deploy to Robot"),
             ]),
         ]))
         layout.addWidget(self.ribbon_stack)
@@ -767,9 +808,19 @@ class MainWindow(QMainWindow):
     def _set_select_mode(self, on: bool):
         self._select_mode = on
         if getattr(self, "select_button", None) is not None:
+            self.select_button.blockSignals(True)
             self.select_button.setChecked(on)
-        if getattr(self, "geometry_edge_button", None) is not None:
-            self.geometry_edge_button.setChecked(on)
+            self.select_button.blockSignals(False)
+        if not on:
+            # Face mode needs Select on — turning Select off drops
+            # back to edge picking, unchecked.
+            self._pick_mode = "edge"
+            if getattr(self, "face_button", None) is not None:
+                self.face_button.blockSignals(True)
+                self.face_button.setChecked(False)
+                self.face_button.blockSignals(False)
+            self._set_hover_edge(None)
+            self._set_hover_face(None)
         self.statusBar().showMessage(
             "Select mode ON — hover an edge to highlight it, click to select it. "
             "Ctrl+left-drag rotates, Ctrl+right-drag moves the model."
@@ -778,10 +829,38 @@ class MainWindow(QMainWindow):
         if not on:
             self._set_hover_edge(None)
 
+    def _set_face_mode(self, on: bool):
+        """Pick Face toggled in the CAD ribbon (Detect group).
+
+        Mutually exclusive with Pick Edge: face mode is a pick
+        mode, not a second Select switch — turning it on turns
+        Select on (face picking needs it) and unchecks Pick Edge
+        as a mode indicator is handled by _pick_mode; turning it
+        off returns to Pick Edge. Pick Edge stays the Select
+        on/off switch, so it can actually be toggled off now that
+        the Geometry-tab Edge button (whose toggled lambda always
+        called _set_select_mode(True)) is gone with that tab.
+        """
+        if on:
+            self._pick_mode = "face"
+            if not self._select_mode:
+                self._set_select_mode(True)
+            self._set_hover_edge(None)
+            self.statusBar().showMessage(
+                "Pick Face — click a face to select all its "
+                "surrounding edges.")
+        else:
+            self._pick_mode = "edge"
+            self._set_hover_face(None)
+            self.statusBar().showMessage(
+                "Pick Edge — hover an edge to highlight it, click to select it.")
+        if getattr(self, "face_button", None) is not None:
+            self.face_button.blockSignals(True)
+            self.face_button.setChecked(on)
+            self.face_button.blockSignals(False)
+
     def _toggle_labels(self, on: bool):
         self._labels_on = on
-        if getattr(self, "labels_button", None) is not None:
-            self.labels_button.setChecked(on)
         if getattr(self, "labels_chip", None) is not None:
             self.labels_chip.setChecked(on)
         if hasattr(self, "labels_overlay"):
@@ -845,6 +924,8 @@ class MainWindow(QMainWindow):
         self.browser = QTreeWidget()
         self.browser.setHeaderHidden(True)
         self.browser.setColumnCount(2)
+        # Browser eye icons (item 4): 20 px via the tree's icon size.
+        self.browser.setIconSize(icon_qsize(SMALL_ICON_SIZE))
         # Column 0 (names) stretches; column 1 (eye) stays 30 px.
         # Without this Qt stretches the LAST column to fill the panel
         # and the names elide to a few characters. The resize mode
@@ -869,7 +950,8 @@ class MainWindow(QMainWindow):
         if data is not None:
             item.setData(0, Qt.UserRole, data)
         if eye is not None:
-            item.setText(1, eye)
+            # Eye icon (Lucide eye / eye-off) instead of a text glyph.
+            item.setIcon(1, icon("eye" if eye == "visible" else "eye-off"))
             item.setData(1, Qt.UserRole, data)
         if disabled:
             item.setDisabled(True)
@@ -898,7 +980,7 @@ class MainWindow(QMainWindow):
         models = self._browser_item(root, "CAD Models (1)" if self.current_file else "CAD Models (0)",
                                     ("info", "CAD Models"))
         if self.current_file:
-            eye = "👁" if self._model_visible else "—"
+            eye = "visible" if self._model_visible else "hidden"
             self._browser_item(models, self.current_file.name,
                                ("eye-body", ""), eye=eye)
         else:
@@ -921,7 +1003,7 @@ class MainWindow(QMainWindow):
         edges = self._browser_item(root, f"Edges ({len(self.all_edges)})",
                                    ("info", "Edges"))
         for edge in self.all_edges:
-            eye = "—" if edge.id in self._hidden_edge_ids else "👁"
+            eye = "hidden" if edge.id in self._hidden_edge_ids else "visible"
             self._browser_item(
                 edges, f"{edge.id} — {edge.length_mm:.1f} mm",
                 ("edge", edge.id), eye=eye)
@@ -1029,6 +1111,9 @@ class MainWindow(QMainWindow):
                          ("Top", self._view_top), ("Right", self._view_right),
                          ("Fit", self._fit_view)):
             btn = QPushButton(name)
+            btn.setIcon(icon_for(name))
+            btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+            btn.setMinimumHeight(34)
             btn.setProperty("viewBtn", True)
             btn.clicked.connect(fn)
             top_row.addWidget(btn)
@@ -1040,7 +1125,55 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.labels_overlay)
         from pyvistaqt import QtInteractor
 
-        self.plotter = QtInteractor(self)
+        window = self  # MainWindow, for the handlers below.
+
+        class _ViewportInteractor(QtInteractor):
+            """QtInteractor that enforces the pick-vs-orbit contract at
+            the widget level (see cad/picking.py ViewportInteraction).
+
+            Why a subclass as well as the event filter in
+            MainWindow.eventFilter: the filter was the only thing
+            standing between a plain left-drag and VTK's trackball
+            orbit, and on Windows a plain left-drag was still
+            orbiting the model — i.e. the filter alone did not hold.
+            These handlers are the last stop before VTK: Qt cannot
+            deliver a mouse event to this widget without calling
+            them, so a plain left-drag cannot reach VTK's trackball
+            even if the filter is ever bypassed. Both gates consult
+            the same decision method
+            (MainWindow._viewport_event_swallowed), so they can never
+            disagree; consulting it twice for one event (filter, then
+            handler) is safe because the state-machine calls are
+            idempotent for identical inputs and the side-effecting
+            actions (pan, click-select, context menu) all return True
+            from the filter, so the handler never runs for them.
+            """
+
+            def mousePressEvent(self, event):
+                if window._viewport_event_swallowed(event):
+                    return
+                super().mousePressEvent(event)
+
+            def mouseMoveEvent(self, event):
+                if window._viewport_event_swallowed(event):
+                    return
+                super().mouseMoveEvent(event)
+
+            def mouseReleaseEvent(self, event):
+                if window._viewport_event_swallowed(event):
+                    return
+                super().mouseReleaseEvent(event)
+
+            def mouseDoubleClickEvent(self, event):
+                if window._viewport_event_swallowed(event):
+                    return
+                super().mouseDoubleClickEvent(event)
+
+            def leaveEvent(self, event):
+                window._viewport_event_swallowed(event)
+                super().leaveEvent(event)
+
+        self.plotter = _ViewportInteractor(self)
         self.plotter.set_background("#1a1d21")
         self.plotter.setMouseTracking(True)
         self.plotter.installEventFilter(self)
@@ -1060,6 +1193,9 @@ class MainWindow(QMainWindow):
             chips.addWidget(chip)
         for text in ("Fixtures", "Robot", "Collisions"):
             chip = QPushButton(text)
+            chip.setIcon(icon_for(text))
+            chip.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+            chip.setMinimumHeight(34)
             chip.setProperty("layerChip", True)
             chip.setEnabled(False)
             chip.setToolTip(f"{text} — Part 2")
@@ -1082,6 +1218,9 @@ class MainWindow(QMainWindow):
 
     def _layer_chip(self, text, checked, slot):
         chip = QPushButton(text)
+        chip.setIcon(icon_for(text))
+        chip.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        chip.setMinimumHeight(34)
         chip.setProperty("layerChip", True)
         chip.setCheckable(True)
         chip.setChecked(checked)
@@ -1115,12 +1254,155 @@ class MainWindow(QMainWindow):
             f"{edge.length_mm:.1f} mm · {len(self.selected_edges)} selected")
 
     # -- Right panel ----------------------------------------------------
+    def _scroll_wrap(self, widget: QWidget) -> QScrollArea:
+        """Wrap a right-panel tab so it scrolls vertically when its
+        content is taller than the window (feedback fix, item 4).
+        No horizontal scroll; the dark QSS styles the scrollbars.
+        The scroll area's viewport paints dark via the palette
+        (see README Qt quirks) — a bare setStyleSheet background
+        on an ancestor would cascade into the children.
+        """
+        from PySide6.QtGui import QPalette, QColor
+
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        area.setFrameShape(QFrame.NoFrame)
+        palette = area.viewport().palette()
+        palette.setColor(QPalette.Window, QColor("#121417"))
+        area.viewport().setPalette(palette)
+        area.viewport().setAutoFillBackground(True)
+        # The content widget too: a QScrollArea child paints its
+        # default palette colour (#EFEFEF, light) otherwise, which
+        # turned the whole right panel light grey on first pass.
+        widget.setPalette(palette)
+        widget.setAutoFillBackground(True)
+        area.setWidget(widget)
+        return area
+
     def _build_right_panel(self) -> QWidget:
+        # The panel the user called the "left side bar" is the
+        # right Properties / Welding / Robot panel (the Browser is
+        # on the left) — that is the panel that scrolls and locks.
         self.right_tabs = QTabWidget()
-        self.right_tabs.addTab(self._build_properties_tab(), "Properties")
-        self.right_tabs.addTab(self._build_welding_tab(), "Welding")
-        self.right_tabs.addTab(self._build_robot_tab(), "Robot")
-        return self.right_tabs
+        self.right_tabs.addTab(
+            self._scroll_wrap(self._build_properties_tab()), "Properties")
+        self.right_tabs.addTab(
+            self._scroll_wrap(self._build_welding_tab()), "Welding")
+        self.right_tabs.addTab(
+            self._scroll_wrap(self._build_robot_tab()), "Robot")
+        self.right_tabs.setTabIcon(0, icon("sliders-horizontal"))
+        self.right_tabs.setTabIcon(1, icon("flame"))
+        self.right_tabs.setTabIcon(2, icon("bot"))
+        # Right-panel tab icons (item 7): 28 px, text stays beside them.
+        self.right_tabs.tabBar().setIconSize(icon_qsize(TAB_ICON_SIZE))
+        self.right_tabs.currentChanged.connect(self._apply_panel_lock)
+        # -- Save / Edit lock (feedback fix, item 4) ----------------
+        # Default LOCKED: editable fields in the current tab are
+        # disabled until Edit is pressed; Save persists with the
+        # existing save handlers and locks again. Action buttons
+        # (Generate Path / Export / Deploy) are QPushButtons, not
+        # fields, so they stay usable while locked. The lock state
+        # persists across tab switches (re-applied on currentChanged).
+        self._panel_locked = True
+        self._collect_panel_editables()
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        lock_row = QHBoxLayout()
+        lock_row.setContentsMargins(4, 4, 4, 4)
+        lock_row.setSpacing(6)
+        self.edit_button = QPushButton("Edit")
+        self.edit_button.setIcon(icon("pencil"))
+        self.edit_button.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        self.edit_button.setMinimumHeight(40)
+        self.edit_button.setCheckable(True)
+        self.edit_button.setChecked(False)
+        self.edit_button.clicked.connect(self._on_edit_button)
+        lock_row.addWidget(self.edit_button)
+        self.save_button = QPushButton("Save")
+        self.save_button.setIcon(icon("save"))
+        self.save_button.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        self.save_button.setMinimumHeight(40)
+        self.save_button.clicked.connect(self._on_save_button)
+        lock_row.addWidget(self.save_button)
+        lock_row.addStretch()
+        self.lock_label = QLabel("Locked — press Edit to change values")
+        self.lock_label.setProperty("muted", True)
+        lock_row.addWidget(self.lock_label)
+        layout.addLayout(lock_row)
+        layout.addWidget(self.right_tabs, stretch=1)
+        self._apply_panel_lock()
+        return panel
+
+    def _collect_panel_editables(self):
+        """Editable fields per right-panel tab (0 Properties,
+        1 Welding, 2 Robot): line edits, combos, spin boxes,
+        sliders and checkboxes. The Robot tab's joint sliders are
+        Part 2 telemetry displays, permanently disabled — they
+        are NOT editable fields and are excluded, so Edit never
+        enables them."""
+        self._panel_editables: dict = {}
+        excluded = {id(s) for s in getattr(self, "joint_sliders", [])}
+        for index in range(self.right_tabs.count()):
+            content = self.right_tabs.widget(index).widget()
+            fields = []
+            for cls in (QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox,
+                        QSlider, QCheckBox):
+                for widget in content.findChildren(cls):
+                    if id(widget) not in excluded:
+                        fields.append(widget)
+            self._panel_editables[index] = fields
+
+    def _apply_panel_lock(self, _index: int = 0):
+        """Apply the current lock state to the visible tab's fields.
+        Called on tab switch, so the lock persists across tabs."""
+        if not hasattr(self, "_panel_editables"):
+            return
+        index = self.right_tabs.currentIndex()
+        locked = getattr(self, "_panel_locked", True)
+        for widget in self._panel_editables.get(index, []):
+            widget.setEnabled(not locked)
+        if hasattr(self, "edit_button"):
+            self.edit_button.setChecked(not locked)
+            self.edit_button.setText("Editing…" if not locked else "Edit")
+        if hasattr(self, "save_button"):
+            self.save_button.setEnabled(not locked)
+        if hasattr(self, "lock_label"):
+            self.lock_label.setText(
+                "Editing — press Save to lock again"
+                if not locked else "Locked — press Edit to change values")
+
+    def _on_edit_button(self):
+        self._panel_locked = False
+        self._apply_panel_lock()
+
+    def _on_save_button(self):
+        """Persist the current tab with the existing save handlers,
+        then lock again until Edit is pressed."""
+        index = self.right_tabs.currentIndex()
+        if index == 0:  # Properties: seam name / type / leg
+            self._save_seam_name()
+            self._save_seam_type(self.seam_type_box.currentText())
+            self._save_leg_size(self.leg_spin.value())
+        elif index == 1:  # Welding: parameters are read live from
+            # the widgets by _weld_params(); refresh the estimate
+            # so the saved values are the ones shown.
+            self._refresh_weld_estimates()
+        else:  # Robot: base placement
+            self._save_base()
+        self._panel_locked = True
+        self._apply_panel_lock()
+
+    # Backwards-compatible names for the lock state machine.
+    def _set_panel_editing(self, editing: bool):
+        self._panel_locked = not editing
+        self._apply_panel_lock()
+
+    def _save_current_panel(self):
+        self._on_save_button()
 
     def _build_properties_tab(self) -> QWidget:
         tab = QWidget()
@@ -1157,10 +1439,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.detection_label)
         btn_row = QHBoxLayout()
         gen_btn = QPushButton("Generate Path")
+        gen_btn.setIcon(icon_for("Generate Path", color=ICON_ON_PRIMARY))
+        gen_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        gen_btn.setMinimumHeight(40)
         gen_btn.setProperty("primary", True)
         gen_btn.clicked.connect(self.generate_path)
         btn_row.addWidget(gen_btn)
         deploy_btn = QPushButton("Deploy")
+        deploy_btn.setIcon(icon_for("Deploy"))
+        deploy_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        deploy_btn.setMinimumHeight(40)
         deploy_btn.clicked.connect(lambda: self._part2("Deploy to Robot"))
         btn_row.addWidget(deploy_btn)
         layout.addLayout(btn_row)
@@ -1172,8 +1460,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.edge_list)
         btn_row2 = QHBoxLayout()
         select_all = QPushButton("Select All")
+        select_all.setIcon(icon_for("Select All"))
+        select_all.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        select_all.setMinimumHeight(40)
         select_all.clicked.connect(self._select_all_edges)
         clear_btn = QPushButton("Clear")
+        clear_btn.setIcon(icon_for("Clear"))
+        clear_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        clear_btn.setMinimumHeight(40)
         clear_btn.clicked.connect(self._clear_selection)
         btn_row2.addWidget(select_all)
         btn_row2.addWidget(clear_btn)
@@ -1191,11 +1485,17 @@ class MainWindow(QMainWindow):
         self.step_spin.setSuffix(" mm")
         layout.addWidget(self.step_spin)
         preview_btn = QPushButton("Preview points (every 2 mm)")
+        preview_btn.setIcon(icon_for("Preview points (every 2 mm)"))
+        preview_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        preview_btn.setMinimumHeight(40)
         preview_btn.clicked.connect(self.preview_points)
         layout.addWidget(preview_btn)
         self.points_label = QLabel("0 sample points.")
         layout.addWidget(self.points_label)
         export_btn = QPushButton("Export edge points CSV…")
+        export_btn.setIcon(icon_for("Export edge points CSV…", color=ICON_ON_PRIMARY))
+        export_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        export_btn.setMinimumHeight(40)
         export_btn.setProperty("primary", True)
         export_btn.clicked.connect(self.export_edge_csv)
         layout.addWidget(export_btn)
@@ -1316,9 +1616,15 @@ class MainWindow(QMainWindow):
         safety.setWordWrap(True)
         layout.addWidget(safety)
         dry_btn = QPushButton("Dry run — robot only, torch OFF")
+        dry_btn.setIcon(icon_for("Dry run — robot only, torch OFF"))
+        dry_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        dry_btn.setMinimumHeight(40)
         dry_btn.clicked.connect(self.dry_run)
         layout.addWidget(dry_btn)
         export_btn = QPushButton("Export job…")
+        export_btn.setIcon(icon_for("Export job…"))
+        export_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        export_btn.setMinimumHeight(40)
         export_btn.clicked.connect(self.export_current_job)
         layout.addWidget(export_btn)
         layout.addStretch()
@@ -1351,20 +1657,43 @@ class MainWindow(QMainWindow):
     def _build_timeline_panel(self) -> QWidget:
         frame = QFrame()
         frame.setProperty("timeline", True)
+        # Bounded height (feedback fix, item 4): expanding the
+        # timeline must not squeeze the workspace splitter above
+        # it. The tracks scroll internally if they ever exceed the
+        # cap; the splitter keeps its own minimum height.
+        frame.setMaximumHeight(210)
+        self._timeline_panel = frame
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(2)
         transport = QHBoxLayout()
-        for text, fn in (("⏮", self._transport_start), ("◀", self._transport_prev),
-                         ("▶", self._toggle_playback), ("▶|", self._transport_next),
-                         ("⏭", self._transport_end)):
-            btn = QPushButton(text)
+        # Icon-only transport buttons (Lucide). The play button
+        # swaps its icon between play and pause in
+        # _start_playback / _stop_playback.
+        for name, icon_name, fn in (
+                ("Start", "skip-back", self._transport_start),
+                ("Previous", "chevron-left", self._transport_prev),
+                ("Play", "play", self._toggle_playback),
+                ("Next step", "chevron-right", self._transport_next),
+                ("End", "skip-forward", self._transport_end)):
+            btn = QPushButton()
+            btn.setIcon(icon(icon_name))
+            btn.setIconSize(icon_qsize(TRANSPORT_ICON_SIZE))
+            # 28 px icon + QSS padding: a 38 px floor; Qt's sizeHint
+            # (icon + padding) makes the row ~46 px tall, and the
+            # 210 px timeline cap still holds — the timeline scroll
+            # area below absorbs any squeeze, not the buttons.
+            btn.setMinimumHeight(38)
+            btn.setToolTip(name)
             btn.setProperty("transport", True)
             btn.clicked.connect(fn)
             transport.addWidget(btn)
-            if text == "▶":
+            if name == "Play":
                 self.play_button = btn
-        self.loop_button = QPushButton("🔁 Loop")
+        self.loop_button = QPushButton("Loop")
+        self.loop_button.setIcon(icon("repeat"))
+        self.loop_button.setIconSize(icon_qsize(TRANSPORT_ICON_SIZE))
+        self.loop_button.setMinimumHeight(38)
         self.loop_button.setProperty("transport", True)
         self.loop_button.setCheckable(True)
         transport.addWidget(self.loop_button)
@@ -1384,17 +1713,31 @@ class MainWindow(QMainWindow):
         legend.setProperty("muted", True)
         transport.addWidget(legend)
         self.collapse_button = QPushButton("Collapse")
+        self.collapse_button.setIcon(icon("chevron-down"))
+        self.collapse_button.setIconSize(icon_qsize(TRANSPORT_ICON_SIZE))
+        self.collapse_button.setMinimumHeight(38)
         self.collapse_button.clicked.connect(self._toggle_timeline_collapse)
         transport.addWidget(self.collapse_button)
         layout.addLayout(transport)
         self.timeline_widget = TimelineWidget()
         self.timeline_widget.seek_requested.connect(self._seek_playback)
-        layout.addWidget(self.timeline_widget)
+        self.timeline_widget.setMaximumHeight(160)
+        timeline_scroll = QScrollArea()
+        timeline_scroll.setWidgetResizable(True)
+        timeline_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        timeline_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        timeline_scroll.setFrameShape(QFrame.NoFrame)
+        timeline_scroll.setMaximumHeight(160)
+        timeline_scroll.setWidget(self.timeline_widget)
+        self._timeline_scroll = timeline_scroll
+        layout.addWidget(timeline_scroll)
         return frame
 
     def _toggle_timeline_collapse(self):
         visible = not self.timeline_widget.isVisible()
         self.timeline_widget.setVisible(visible)
+        if hasattr(self, "_timeline_scroll"):
+            self._timeline_scroll.setVisible(visible)
         self.collapse_button.setText("Collapse" if visible else "Expand")
 
     def _set_play_speed(self, speed: int):
@@ -1420,9 +1763,15 @@ class MainWindow(QMainWindow):
                            ("Rotate Y", self.ry), ("Rotate Z", self.rz)):
             layout.addWidget(QLabel(name)); layout.addWidget(spin)
         apply_btn = QPushButton("Apply move")
+        apply_btn.setIcon(icon_for("Apply move"))
+        apply_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        apply_btn.setMinimumHeight(40)
         apply_btn.clicked.connect(lambda: self.apply_move(dialog))
         layout.addWidget(apply_btn)
         reset_btn = QPushButton("Reset move")
+        reset_btn.setIcon(icon_for("Reset move"))
+        reset_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
+        reset_btn.setMinimumHeight(40)
         reset_btn.clicked.connect(lambda: self.reset_move(dialog))
         layout.addWidget(reset_btn)
         dialog.exec()
@@ -1514,12 +1863,36 @@ class MainWindow(QMainWindow):
 
     # ==================================================================
     # Viewport mouse handling — the edge-selection fix.
-    # A Qt event filter on the plotter decides what every mouse
-    # event means BEFORE VTK sees it (see cad/picking.py).
+    # Two independent gates enforce the same contract (see
+    # cad/picking.py), so a plain left-drag cannot orbit the model
+    # even if one of them is bypassed:
+    #   1. a Qt event filter on the plotter (eventFilter below),
+    #      consulted before the widget sees the event;
+    #   2. the plotter widget itself (_ViewportInteractor in
+    #      _build_viewport), whose mouse handlers consult the same
+    #      decision method and only call through to VTK when it
+    #      returns False.
     # ==================================================================
     def eventFilter(self, obj, event):
         if obj is not getattr(self, "plotter", None):
             return super().eventFilter(obj, event)
+        return self._viewport_event_swallowed(event)
+
+    def _viewport_event_swallowed(self, event):
+        """Decide one viewport mouse event. Returns True if VTK must
+        NOT see it (swallowed), False if VTK may handle it.
+
+        Called twice for events the filter lets through (once by the
+        event filter, once by the plotter's own mouse handler). That
+        is safe by design: the ViewportInteraction calls are
+        idempotent for identical inputs (a repeated press just resets
+        the same state, a repeated move re-records the same position,
+        a repeated release finds the state already cleared), hover
+        re-runs _hover_at with the same edge (a no-op), and every
+        side-effecting action — pan, click-select, context menu —
+        returns True here, so the handler never runs for it and the
+        side effect happens exactly once.
+        """
         etype = event.type()
         if etype == QEvent.MouseButtonPress:
             self._set_hover_edge(None)
@@ -1569,8 +1942,16 @@ class MainWindow(QMainWindow):
             if action == "context-menu":
                 self._show_viewport_menu(event.globalPosition().toPoint())
                 return True
+            # Let VTK finish any gesture it was given the press for.
+            # Returning True here would strand VTK's trackball in
+            # ROTATE / PAN, and the model would then move on later
+            # hover moves even though no button is held.
             if button == "left" and ctrl:
                 return False  # end of a Ctrl orbit: VTK finishes it
+            if button == "middle":
+                return False  # end of a middle-button pan: VTK finishes it
+            if button == "left" and not ctrl and not self._select_mode:
+                return False  # end of a Select-off orbit: VTK finishes it
             return True  # swallow drag-ends / Ctrl-pan release
         if etype == QEvent.MouseButtonDblClick:
             if event.button() == Qt.LeftButton:
@@ -1581,7 +1962,7 @@ class MainWindow(QMainWindow):
             self._set_hover_edge(None)
             self.statusBar().showMessage(self._default_status())
             return False
-        return super().eventFilter(obj, event)
+        return False
 
     @staticmethod
     def _qt_button(button):
@@ -1619,8 +2000,117 @@ class MainWindow(QMainWindow):
                    if e.id not in self._hidden_edge_ids and self._model_visible]
         return project_edges_to_screen(self.plotter.renderer, visible, rw_h)
 
+    def _rebuild_face_set(self):
+        """Rebuild the logical faces for the loaded model (mesh
+        path — the one screen picking needs). Called whenever the
+        model loads, is re-detected, is moved, or is cleared.
+        A failure leaves _face_set None and face picking reports
+        that instead of crashing: STL has no real faces, so flat
+        sides group from triangles and curved surfaces split into
+        facet patches (see cad/faces.py)."""
+        self._face_set = None
+        self._hover_face = None
+        self._hover_face_edge_ids = []
+        if (self.display_vertices is not None
+                and self.display_faces is not None and self.all_edges):
+            try:
+                self._face_set = build_faces(
+                    self.display_vertices, self.display_faces, self.all_edges)
+            except Exception:
+                self._face_set = None
+
+    def _project_faces(self):
+        """Faces projected to display pixels (same coords as
+        _project_edges, so the same click conversion applies)."""
+        if self.display_vertices is None or self._face_set is None:
+            return []
+        _sx, _sy, rw_h = self._display_scale()
+        return project_faces_to_screen(
+            self.plotter.renderer, self.display_vertices,
+            self.display_faces, self._face_set, rw_h)
+
+    def _pick_face_at(self, x, y):
+        """Click at Qt coords (x, y) in Pick Face mode: add ALL of
+        the clicked face's surrounding edges to the selection
+        (multi-select — the existing selection is kept)."""
+        if not self._select_mode:
+            return
+        if not self.all_edges:
+            self.pick_label.setText("Import a CAD model first.")
+            return
+        if self._face_set is None:
+            self.pick_label.setText(
+                "No faces for this model — face selection needs a "
+                "loaded model with display faces.")
+            return
+        dx, dy = self._qt_to_display(x, y)
+        face, _depth = pick_face_on_screen(self._project_faces(), dx, dy)
+        if face is None:
+            self.pick_label.setText(
+                "No face under that click — click inside a flat side "
+                "of the model, or pick edges instead.")
+            self.statusBar().showMessage(
+                "No face near that click — try the Edges list.")
+            return
+        edge_ids = self._face_set.edges_for_face(face.id)
+        by_id = {e.id: e for e in self.all_edges}
+        added = [by_id[eid] for eid in edge_ids
+                 if eid in by_id and by_id[eid] not in self.selected_edges]
+        for edge in added:
+            self.selected_edges.append(edge)
+        self.pick_label.setText(
+            f"Clicked {face.id} — added {len(added)} edge(s) "
+            f"({len(edge_ids)} surround it), "
+            f"{len(self.selected_edges)} selected.")
+        self._refresh_edge_views()
+
+    def _hover_face_at(self, x, y):
+        """Hover in Pick Face mode: highlight the face under the
+        cursor. A filled face overlay is not drawn — the face's
+        surrounding edges highlight in hover orange, reusing the
+        edge styling, which is cheap (no new actor per frame)."""
+        if not self._select_mode or self._face_set is None:
+            self._set_hover_face(None)
+            return
+        dx, dy = self._qt_to_display(x, y)
+        face, _depth = pick_face_on_screen(self._project_faces(), dx, dy)
+        self._set_hover_face(face)
+        if face is not None:
+            edge_ids = self._face_set.edges_for_face(face.id)
+            self.statusBar().showMessage(
+                f"{face.id} — {len(edge_ids)} surrounding edge(s) — "
+                "click to select them")
+        else:
+            self.statusBar().showMessage(self._default_status())
+
+    def _set_hover_face(self, face):
+        if face is self._hover_face:
+            return
+        old_ids = self._hover_face_edge_ids
+        self._hover_face = face
+        self._hover_face_edge_ids = (
+            list(self._face_set.edges_for_face(face.id))
+            if face is not None and self._face_set is not None else [])
+        by_id = {e.id: e for e in self.all_edges}
+        changed = False
+        for eid in old_ids:
+            edge = by_id.get(eid)
+            if edge is not None and eid not in self._hover_face_edge_ids:
+                self._apply_edge_style(edge)
+                changed = True
+        for eid in self._hover_face_edge_ids:
+            edge = by_id.get(eid)
+            if edge is not None:
+                self._apply_edge_style(edge, hovered=True)
+                changed = True
+        if changed:
+            self._render()
+
     def _pick_at(self, x, y):
         """Click at Qt coords (x, y): toggle the edge under the cursor."""
+        if self._pick_mode == "face":
+            self._pick_face_at(x, y)
+            return
         if not self._select_mode:
             return
         if not self.all_edges:
@@ -1645,6 +2135,9 @@ class MainWindow(QMainWindow):
 
     def _hover_at(self, x, y):
         """Mouse move with no buttons: highlight the edge under it."""
+        if self._pick_mode == "face":
+            self._hover_face_at(x, y)
+            return
         if not self._select_mode or not self.all_edges:
             self._set_hover_edge(None)
             return
@@ -1987,6 +2480,7 @@ class MainWindow(QMainWindow):
         self.display_vertices = None
         self.display_faces = None
         self.all_edges = []
+        self._rebuild_face_set()
         self.selected_edges = []
         self.sampled_points = []
         self.sampled_points_count = 0
@@ -2025,6 +2519,7 @@ class MainWindow(QMainWindow):
             self.display_vertices = result["display_vertices"]
             self.display_faces = result["display_faces"]
             self.all_edges = result["edges"]
+            self._rebuild_face_set()
             self.selected_edges = []
             self.sampled_points = []
             self.sampled_points_count = 0
@@ -2135,6 +2630,7 @@ class MainWindow(QMainWindow):
         min_len = params.get("min_length", 20.0)
         kept = [e for e in edges if e.length_mm >= min_len]
         self.all_edges = kept
+        self._rebuild_face_set()
         self.selected_edges = [e for e in self.selected_edges if e in kept]
         self._log_activity(
             f"Detected {len(kept)} seams (min length {min_len:.0f} mm)")
@@ -2168,7 +2664,7 @@ class MainWindow(QMainWindow):
         for edge in self.selected_edges:
             start_ok = self._point_reachable(edge.start, robot)
             end_ok = self._point_reachable(edge.end, robot)
-            tick = lambda ok: "✓" if ok else "✗"
+            tick = lambda ok: "OK" if ok else "FAIL"
             lines.append(
                 f"{self._weld_id_for(edge)} ({edge.id}, {edge.length_mm:.1f} mm): "
                 f"start {tick(start_ok)}  end {tick(end_ok)}")
@@ -2272,6 +2768,7 @@ class MainWindow(QMainWindow):
                           for e in self.all_edges]
         self.selected_edges = [transform_edge(e, translation, rotation)
                                for e in self.selected_edges]
+        self._rebuild_face_set()
         # Keep the trimesh copy in sync for STL, so a second move works.
         if self.current_kind == "stl":
             import copy
@@ -2480,7 +2977,7 @@ class MainWindow(QMainWindow):
             self._play_time_s = 0.0
         self._playing = True
         self._play_timer.start()
-        self.play_button.setText("⏸")
+        self.play_button.setIcon(icon("pause"))
         self.sim_badge.setVisible(True)
         self.statusBar().showMessage("Simulating path preview — the TCP "
                                      "marker follows the generated path.")
@@ -2489,7 +2986,7 @@ class MainWindow(QMainWindow):
         self._playing = False
         self._play_timer.stop()
         if hasattr(self, "play_button"):
-            self.play_button.setText("▶")
+            self.play_button.setIcon(icon("play"))
         if hasattr(self, "sim_badge"):
             self.sim_badge.setVisible(False)
 
