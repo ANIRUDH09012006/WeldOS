@@ -1,12 +1,25 @@
-"""WeldOS main window — rebuilt from Anirudh's Figma Make design
-("WeldOS CAD Welding Workspace", 2026-11-06).
+"""WeldOS main window — dark rebuild from Anirudh's new Figma design
+file ("WeldOS", fileKey SI8eqTFZrnXSvELKkTriZd, 2026-11-10).
 
-The design is a light theme with three screens:
-  Home      — greeting, action cards, recent projects, cell status
+The design is a dark Fusion 360-inspired theme throughout, with
+five screens:
+  Home      — dark Project Hub: greeting, New Project card, recent
+              projects table, cell status, activity, learn
+  Projects  — real projects list (grid / list), new project
+  Robot Library — robot models, UR12e first and configured
+  Settings  — placeholder, as in the design
   Workspace — the main screen: tab bar + ribbon, left Browser,
               centre 3D viewport, right Properties / Welding / Robot,
               bottom timeline with playback
   Flow      — an 8-step workflow wizard (CAD Import ... Deployment)
+
+The dark design's Workspace tabs are CAD, Geometry, Path
+Generation, Simulation, Optimization and Robot — there is no Weld
+Detection tab, so its Part 1 tools (Pick Edge, Auto Detect, Select
+All, Clear) live in the CAD tab ribbon instead. The Optimization
+tab and the separate CAD/Geometry tabs are kept exactly as in the
+shared design (Anirudh's Figma prompt to remove/combine them was
+never applied — AI credits exhausted).
 
 Part 1 is CAD import, edge selection and coordinate export, so the
 screens that need a robot connection, simulation or collision
@@ -73,6 +86,9 @@ from robot.trajectory import generate_job_moves, job_totals
 from robot.ur12e import UR12e
 from ui.theme import WELDOS_QSS
 from ui.timeline import TimelineWidget, format_time
+from ui.projects_screen import ProjectsScreen
+from ui.robot_library_screen import RobotLibraryScreen
+from ui.settings_screen import SettingsScreen
 from weld.parameters import WeldParameters
 from weld.torch import TorchController
 
@@ -111,19 +127,20 @@ except Exception:  # Flow screen not written yet — placeholder.
             pass
 
 
-# Viewport edge colours, from the design: seams are blue, the
+# Viewport edge colours, from the dark design: seams are blue, the
 # selected seam is vivid orange, hover is a lighter orange.
-EDGE_COLOR_NORMAL = "#0B6FD6"
+EDGE_COLOR_NORMAL = "#0E70C0"
 EDGE_COLOR_SELECTED = "#F97316"
 EDGE_COLOR_HOVER = "#FB923C"
 EDGE_WIDTH_NORMAL = 2
 EDGE_WIDTH_SELECTED = 5
 EDGE_WIDTH_HOVER = 6
-MESH_COLOR = "#8895A5"
+MESH_COLOR = "#9AA0A6"
 
 # Ribbon tabs, in the design's order. "Home" switches screens;
-# the rest switch the ribbon page on the Workspace.
-WORKSPACE_TABS = ("Home", "CAD", "Geometry", "Weld Detection",
+# the rest switch the ribbon page on the Workspace. The dark design
+# has no Weld Detection tab — its tools live in the CAD ribbon.
+WORKSPACE_TABS = ("Home", "CAD", "Geometry",
                   "Path Generation", "Simulation", "Optimization", "Robot")
 FLOW_STEPS = ("CAD Import", "Weld Detection", "Robot Configuration",
               "Welding Parameters", "Path Generation", "Simulation",
@@ -312,7 +329,7 @@ class MainWindow(QMainWindow):
         units.setChecked(True)
         units.setEnabled(False)
         units.setToolTip("Part 1 works in millimetres, Z-up, only.")
-        settings_menu.addAction("Robot Library", lambda: self.show_workspace("Robot"))
+        settings_menu.addAction("Robot Library", self.show_robot_library)
         settings_menu.addAction("Controller Connections",
                                 lambda: self._part2("Controller Connections"))
         help_menu = menu_bar.addMenu("Help")
@@ -333,6 +350,21 @@ class MainWindow(QMainWindow):
             "nav": self._home_nav,
         }, user_name="Anirudh")
         self.screen_stack.addWidget(self.home_screen)
+        self.projects_screen = ProjectsScreen({
+            "new_project": self._home_new_project,
+            "open_recent": self._home_open_recent,
+            "nav": self._home_nav,
+        })
+        self.screen_stack.addWidget(self.projects_screen)
+        self.robot_library_screen = RobotLibraryScreen({
+            "select_robot": self._select_robot,
+            "nav": self._home_nav,
+        })
+        self.screen_stack.addWidget(self.robot_library_screen)
+        self.settings_screen = SettingsScreen({
+            "nav": self._home_nav,
+        })
+        self.screen_stack.addWidget(self.settings_screen)
         self.workspace = self._build_workspace()
         self.screen_stack.addWidget(self.workspace)
         self.flow_screen = FlowScreen(self)
@@ -379,8 +411,44 @@ class MainWindow(QMainWindow):
         self._refresh_home()
         self.screen_stack.setCurrentWidget(self.home_screen)
         self._set_active_tab("Home")
+        self._set_doc_title("Project Hub")
 
-    def show_workspace(self, tab: str = "Weld Detection"):
+    def show_projects(self):
+        self._refresh_projects()
+        self.screen_stack.setCurrentWidget(self.projects_screen)
+        self._set_active_tab(None)
+        self._set_doc_title("Projects")
+
+    def show_robot_library(self):
+        self.screen_stack.setCurrentWidget(self.robot_library_screen)
+        self._set_active_tab(None)
+        self._set_doc_title("Robot Library")
+
+    def show_settings(self):
+        self.screen_stack.setCurrentWidget(self.settings_screen)
+        self._set_active_tab(None)
+        self._set_doc_title("Settings")
+
+    def _select_robot(self, model: dict):
+        """A robot was picked in the Robot Library."""
+        name = model.get("name", "")
+        if model.get("configured"):
+            self.statusBar().showMessage(
+                f"{name} is the configured robot for WeldOS.")
+            return
+        QMessageBox.information(
+            self, f"{name} — library entry",
+            f"{name} is a Robot Library entry.\n\n"
+            "WeldOS Part 1 targets the UR12e, which stays the "
+            "configured robot. Working with other robot models "
+            "comes with Part 2 (ROS 2).")
+
+    def _set_doc_title(self, title: str):
+        """Centred top-bar title for the current screen."""
+        if hasattr(self, "doc_label"):
+            self.doc_label.setText(title)
+
+    def show_workspace(self, tab: str = "CAD"):
         self.screen_stack.setCurrentWidget(self.workspace)
         self._show_workspace_tab(tab)
 
@@ -391,6 +459,7 @@ class MainWindow(QMainWindow):
         if hasattr(self.flow_screen, "refresh"):
             self.flow_screen.refresh()
         self._set_active_tab(None)
+        self._set_doc_title("Workflow")
 
     def _set_active_tab(self, name):
         for tab_name, btn in self._workspace_tab_buttons.items():
@@ -510,9 +579,17 @@ class MainWindow(QMainWindow):
     def _show_workspace_tab(self, name: str):
         self.screen_stack.setCurrentWidget(self.workspace)
         self._set_active_tab(name)
-        pages = {"CAD": 0, "Geometry": 1, "Weld Detection": 2,
-                 "Path Generation": 3, "Simulation": 4,
-                 "Optimization": 5, "Robot": 6}
+        # Coming back from a hub screen, restore the document title.
+        if self.doc_label.text() in ("Project Hub", "Projects",
+                                     "Robot Library", "Settings",
+                                     "Workflow"):
+            if self.current_file is not None:
+                self._set_doc_title(f"{self.current_file.name} (saved)")
+            else:
+                self._set_doc_title("Untitled")
+        pages = {"CAD": 0, "Geometry": 1,
+                 "Path Generation": 2, "Simulation": 3,
+                 "Optimization": 4, "Robot": 5}
         if name in pages:
             self.ribbon_stack.setCurrentIndex(pages[name])
         # The design shows the matching right-panel tab per screen.
@@ -589,6 +666,20 @@ class MainWindow(QMainWindow):
                 self._ribbon_button("📂\nImport CAD", self.open_cad),
                 self._ribbon_button("🧩\nLoad Sample", self.load_sample_model),
             ]),
+            # The dark design has no Weld Detection tab — its Part 1
+            # tools (Pick Edge, Auto Detect, Select All, Clear) live
+            # here in the CAD ribbon instead.
+            ("Detect", [
+                self._ribbon_button("🔍\nAuto Detect", self._auto_detect),
+                self.select_button,
+                self._ribbon_button("☑\nSelect All", self._select_all_edges),
+                self._ribbon_button("✕\nClear", self._clear_selection),
+            ]),
+            ("Classify", [
+                self._ribbon_button("🏷\nSeam Type", self._focus_seam_type),
+                self._ribbon_button("✓\nVerify", self._check_reach),
+                self.labels_button,
+            ]),
             ("Modify", [
                 self._ribbon_button("↔\nMove Model", self._show_move_dialog),
                 self._part2_btn("⇄\nAlign", "Align"),
@@ -615,22 +706,6 @@ class MainWindow(QMainWindow):
             ]),
             ("Recognise", [
                 self._part2_btn("✦\nFeatures", "Feature Recognition"),
-            ]),
-        ]))
-        self.ribbon_stack.addWidget(self._ribbon_page([
-            ("Detect", [
-                self._ribbon_button("🔍\nAuto Detect", self._auto_detect),
-                self.select_button,
-            ]),
-            ("Edit Seams", [
-                self._part2_btn("⧉\nMerge", "Merge Seams"),
-                self._part2_btn("✂\nSplit", "Split Seam"),
-                self._part2_btn("⇄\nFlip", "Flip Seam"),
-            ]),
-            ("Classify", [
-                self._ribbon_button("🏷\nSeam Type", self._focus_seam_type),
-                self._ribbon_button("✓\nVerify", self._check_reach),
-                self.labels_button,
             ]),
         ]))
         self.ribbon_stack.addWidget(self._ribbon_page([
@@ -966,7 +1041,7 @@ class MainWindow(QMainWindow):
         from pyvistaqt import QtInteractor
 
         self.plotter = QtInteractor(self)
-        self.plotter.set_background("#f2f4f7")
+        self.plotter.set_background("#1a1d21")
         self.plotter.setMouseTracking(True)
         self.plotter.installEventFilter(self)
         self.plotter.add_text("Import a CAD model to begin\n"
@@ -2514,11 +2589,11 @@ class MainWindow(QMainWindow):
 
     def _home_open_recent(self, path: str):
         if self._load_file(Path(path)):
-            self.show_workspace("Weld Detection")
+            self.show_workspace("CAD")
 
     def _home_load_sample(self):
         if self.load_sample_model():
-            self.show_workspace("Weld Detection")
+            self.show_workspace("CAD")
 
     def _home_learn(self, topic: str):
         texts = {
@@ -2543,12 +2618,12 @@ class MainWindow(QMainWindow):
 
     def _home_nav(self, section: str):
         if section == "Robot Library":
-            self.show_workspace("Robot")
-        elif section == "CAD Library":
-            self.open_cad()
+            self.show_robot_library()
         elif section == "Settings":
-            self._show_preferences()
-        else:  # Projects
+            self.show_settings()
+        elif section == "Projects":
+            self.show_projects()
+        else:  # Home
             self.show_home()
 
     def _record_recent(self, path: Path, edge_count: int):
@@ -2595,9 +2670,8 @@ class MainWindow(QMainWindow):
             recent = []
         return recent
 
-    def _refresh_home(self):
-        if not hasattr(self, "home_screen"):
-            return
+    def _recent_items(self) -> list:
+        """Real recent CAD files from QSettings (max 6), newest first."""
         recent = []
         try:
             paths = self._settings.value("recent_files", []) or []
@@ -2626,6 +2700,17 @@ class MainWindow(QMainWindow):
                 })
         except Exception:
             recent = []
+        return recent
+
+    def _refresh_projects(self):
+        if not hasattr(self, "projects_screen"):
+            return
+        self.projects_screen.set_projects(self._recent_items())
+
+    def _refresh_home(self):
+        if not hasattr(self, "home_screen"):
+            return
+        recent = self._recent_items()
         self.home_screen.set_recent(recent)
         self.home_screen.set_activity(list(self._activity))
         self.home_screen.set_cell_status([

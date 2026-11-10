@@ -14,13 +14,13 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 KIND_COLORS = {
-    "weld": "#0B6FD6",
-    "approach": "#93C5FD",
-    "travel": "#9CA3AF",
-    "retract": "#D1D5DB",
-    "arc": "#0B6FD6",
+    "weld": "#0E70C0",
+    "approach": "#5B9BD5",
+    "travel": "#6B7280",
+    "retract": "#4B5563",
+    "arc": "#0E70C0",
     "reach": "#F59E0B",
-    "collision_pass": "#16A34A",
+    "collision_pass": "#22C55E",
     "collision_warn": "#F59E0B",
     "collision_fail": "#DC2626",
 }
@@ -91,33 +91,33 @@ class TimelineWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#F4F5F7"))
+        painter.fillRect(self.rect(), QColor("#1A1D21"))
         if not self._tracks:
-            painter.setPen(QColor("#6B7280"))
+            painter.setPen(QColor("#9AA0A6"))
             painter.drawText(LABEL_WIDTH, RULER_HEIGHT + ROW_HEIGHT - 6,
                              "No path yet — select edges and Generate Path.")
             return
         # Ruler.
-        painter.setPen(QColor("#9CA3AF"))
+        painter.setPen(QColor("#9AA0A6"))
         step = 30.0 if self._total_s > 120 else 10.0
         t = 0.0
         while t <= self._total_s + 1e-9:
             x = self._x_for_time(t)
             painter.drawLine(int(x), 4, int(x), RULER_HEIGHT - 4)
-            painter.setPen(QColor("#6B7280"))
+            painter.setPen(QColor("#9AA0A6"))
             painter.drawText(int(x) + 2, 12, format_time(t)[:-2])
-            painter.setPen(QColor("#9CA3AF"))
+            painter.setPen(QColor("#9AA0A6"))
             t += step
         # Tracks.
         for row, (label, segments) in enumerate(self._tracks):
             y = RULER_HEIGHT + row * ROW_HEIGHT
-            painter.setPen(QColor("#4B5563"))
+            painter.setPen(QColor("#9AA0A6"))
             painter.drawText(6, y + ROW_HEIGHT - 6, label)
             for seg in segments:
                 x0 = self._x_for_time(seg["start_s"])
                 x1 = self._x_for_time(seg["end_s"])
                 kind = seg.get("kind", "travel")
-                color = QColor(KIND_COLORS.get(kind, "#9CA3AF"))
+                color = QColor(KIND_COLORS.get(kind, "#6B7280"))
                 if kind.startswith("collision"):
                     # Diamond marker at the segment midpoint.
                     cx = (x0 + x1) / 2

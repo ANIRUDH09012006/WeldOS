@@ -20,11 +20,37 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHeaderView,
+    QHBoxLayout, QLabel,
     QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar,
     QPushButton, QSlider, QSpinBox, QSplitter, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+
+# Dark theme tokens (ui.theme is being rewritten dark with exactly
+# these values; the fallback keeps this screen dark if that rewrite
+# has not landed yet — the values are identical either way).
+try:
+    from ui.theme import (
+        ACCENT_BLUE, AMBER, APP_BG, BORDER, CARD_BG, GREEN, HOVER_ORANGE,
+        PANEL_GREY, PREVIEW_BG, RED, SELECT_ORANGE, TEXT_DARK, TEXT_MUTED,
+        VIEWPORT_BG,
+    )
+except ImportError:  # pragma: no cover - theme.py dark rewrite pending
+    ACCENT_BLUE = "#0E70C0"
+    SELECT_ORANGE = "#F97316"
+    HOVER_ORANGE = "#FB923C"
+    PANEL_GREY = "#2D2D2D"
+    VIEWPORT_BG = "#1A1D21"
+    PREVIEW_BG = "#121417"
+    APP_BG = "#121417"
+    CARD_BG = "#1A1D21"
+    TEXT_DARK = "#FFFFFF"
+    TEXT_MUTED = "#9AA0A6"
+    BORDER = "#2A2E33"
+    GREEN = "#22C55E"
+    RED = "#DC2626"
+    AMBER = "#F59E0B"
 
 STEP_NAMES = ("CAD Import", "Weld Detection", "Robot Configuration",
               "Welding Parameters", "Path Generation", "Simulation",
@@ -49,12 +75,12 @@ class WaveformWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#F7F8FB"))
+        painter.fillRect(self.rect(), QColor(PREVIEW_BG))
         w, h = self.width(), self.height()
         base = h - 12
         top = 10
         # Blue pulse blocks.
-        painter.setBrush(QColor("#0B6FD6"))
+        painter.setBrush(QColor(ACCENT_BLUE))
         painter.setPen(Qt.NoPen)
         n = 6
         slot = w / n
@@ -62,10 +88,10 @@ class WaveformWidget(QWidget):
             x = int(i * slot + 4)
             painter.drawRect(x, top, int(slot * 0.45), base - top)
         # Orange dashed average line.
-        painter.setPen(QPen(QColor("#F97316"), 1, Qt.DashLine))
+        painter.setPen(QPen(QColor(SELECT_ORANGE), 1, Qt.DashLine))
         avg_y = base - int((self.avg_a - 100) / 200 * (base - top))
         painter.drawLine(0, avg_y, w, avg_y)
-        painter.setPen(QColor("#6B7280"))
+        painter.setPen(QColor(TEXT_MUTED))
         painter.drawText(6, avg_y - 4, f"avg {self.avg_a:.0f} A")
 
 
@@ -82,18 +108,18 @@ class CrossSectionWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#FFFFFF"))
+        painter.fillRect(self.rect(), QColor(CARD_BG))
         w, h = self.width(), self.height()
         # Base plate (bottom) and vertical web (left).
-        painter.setBrush(QColor("#E5E7EB"))
-        painter.setPen(QColor("#9CA3AF"))
+        painter.setBrush(QColor(PANEL_GREY))
+        painter.setPen(QColor(TEXT_MUTED))
         painter.drawRect(20, h - 50, w - 40, 30)          # base plate
         painter.drawRect(20, 20, 30, h - 70)              # web plate
         # Weld bead: blue triangle in the corner.
         import math
 
         leg = min(60, max(14, self.leg_mm * 8))
-        painter.setBrush(QColor("#0B6FD6"))
+        painter.setBrush(QColor(ACCENT_BLUE))
         painter.setPen(Qt.NoPen)
         from PySide6.QtCore import QPointF
 
@@ -105,11 +131,11 @@ class CrossSectionWidget(QWidget):
         x0, y0 = 50 + leg / 2, h - 50 - leg / 2
         x1 = x0 + 70 * math.cos(angle - math.pi / 2)
         y1 = y0 + 70 * math.sin(angle - math.pi / 2)
-        painter.setPen(QPen(QColor("#1F2937"), 3))
+        painter.setPen(QPen(QColor(TEXT_DARK), 3))
         painter.drawLine(int(x0), int(y0), int(x1), int(y1))
-        painter.setPen(QColor("#F97316"))
+        painter.setPen(QColor(SELECT_ORANGE))
         painter.drawText(60, h - 60, f"leg {self.leg_mm:.1f} mm")
-        painter.setPen(QColor("#6B7280"))
+        painter.setPen(QColor(TEXT_MUTED))
         painter.drawText(60, 30,
                          f"work angle {self.work_angle_deg:.0f}° / "
                          f"throat {self.leg_mm * 0.7:.1f} mm")
@@ -138,7 +164,7 @@ class FlowScreen(QWidget):
         rail_layout.setContentsMargins(8, 0, 8, 0)
         rail_layout.setSpacing(4)
         back = QPushButton("← Workspace")
-        back.clicked.connect(lambda: self.controller.show_workspace("Weld Detection"))
+        back.clicked.connect(lambda: self.controller.show_workspace("CAD"))
         rail_layout.addWidget(back)
         self._step_buttons = []
         for i, name in enumerate(STEP_NAMES):
@@ -196,7 +222,7 @@ class FlowScreen(QWidget):
 
     def _go_next(self):
         if self._current >= 7:
-            self.controller.show_workspace("Weld Detection")
+            self.controller.show_workspace("CAD")
         else:
             self.show_step(self._current + 1)
 
@@ -307,14 +333,21 @@ class FlowScreen(QWidget):
         ll.addWidget(browse)
         drop = QLabel("Drop CAD file here\nSTEP, IGES, SLDPRT, X_T, STL, 3MF")
         drop.setAlignment(Qt.AlignCenter)
-        drop.setStyleSheet("border: 2px dashed #d9dee3; border-radius: 6px; "
-                           "padding: 18px 8px; color: #6b7280;")
+        drop.setStyleSheet(f"border: 2px dashed {BORDER}; border-radius: 6px; "
+                           f"padding: 18px 8px; color: {TEXT_MUTED};")
         ll.addWidget(drop)
         ll.addWidget(self._note("Tip: you can also drop a file onto the "
                                 "main window — it loads the same way."))
         self.import_table = QTableWidget(0, 4)
+        self.import_table.verticalHeader().setVisible(False)
         self.import_table.setHorizontalHeaderLabels(
             ["NAME", "FORMAT", "SIZE", "EDGES"])
+        # Stretch the name column so all four fit the narrow panel
+        # instead of the last column scrolling out of view.
+        _header = self.import_table.horizontalHeader()
+        _header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for _col in range(1, 4):
+            _header.setSectionResizeMode(_col, QHeaderView.ResizeToContents)
         self.import_table.cellClicked.connect(self._import_table_clicked)
         ll.addWidget(self.import_table)
         ll.addStretch()
@@ -469,7 +502,12 @@ class FlowScreen(QWidget):
         self.detect_found_label.setProperty("badgeBlue", True)
         rl.addWidget(self.detect_found_label)
         self.detect_table = QTableWidget(0, 4)
+        self.detect_table.verticalHeader().setVisible(False)
         self.detect_table.setHorizontalHeaderLabels(["ID", "TYPE", "LEN", "CONF."])
+        _header = self.detect_table.horizontalHeader()
+        _header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for _col in range(1, 4):
+            _header.setSectionResizeMode(_col, QHeaderView.ResizeToContents)
         self.detect_table.cellClicked.connect(self._detect_table_clicked)
         rl.addWidget(self.detect_table)
         self.detect_note = QLabel("")
@@ -554,7 +592,7 @@ class FlowScreen(QWidget):
             item = QListWidgetItem(f"{name}\n{spec}")
             if not enabled:
                 item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
-                item.setForeground(QColor("#9CA3AF"))
+                item.setForeground(QColor(TEXT_MUTED))
             self.robot_list.addItem(item)
         self.robot_list.setCurrentRow(0)
         ll.addWidget(self.robot_list)
@@ -834,6 +872,7 @@ class FlowScreen(QWidget):
         self.moves_label.setProperty("heading", True)
         cl.addWidget(self.moves_label)
         self.moves_table = QTableWidget(0, 6)
+        self.moves_table.verticalHeader().setVisible(False)
         self.moves_table.setHorizontalHeaderLabels(
             ["#", "MOVE", "SEAM", "FROM X,Y,Z MM", "TO X,Y,Z MM", "DUR"])
         cl.addWidget(self.moves_table)
@@ -1075,6 +1114,7 @@ class FlowScreen(QWidget):
             tiles.addWidget(tile)
         ll.addLayout(tiles)
         self.col_table = QTableWidget(0, 3)
+        self.col_table.verticalHeader().setVisible(False)
         self.col_table.setHorizontalHeaderLabels(["CHECK", "DISTANCE", "STATE"])
         ll.addWidget(self.col_table)
         ll.addWidget(self._section("SETTINGS"))

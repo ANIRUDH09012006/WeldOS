@@ -1,4 +1,4 @@
-"""Tests for the Home screen widget (ui/home_screen.py).
+"""Tests for the Home screen widget (ui/home_screen.py) — dark Project Hub.
 
 Run:  QT_QPA_PLATFORM=offscreen python -m pytest tests/test_home_screen.py -q
 """
@@ -13,11 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 pytest.importorskip("PySide6.QtGui", reason="QtGui not importable (no libEGL?)")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
-from ui.home_screen import HomeScreen
+from ui.home_screen import LEARN_TOPICS, HomeScreen
 
 
 def _callbacks(calls):
@@ -59,12 +59,14 @@ def test_construction_and_greeting(screen):
     assert "Anirudh" in win.greeting_label.text()
     assert win.greeting_label.text().startswith(
         ("Good morning", "Good afternoon", "Good evening"))
-    assert win.search_box.placeholderText() == "Search projects and CAD files"
+    assert win.search_box.placeholderText() == "Search projects"
+    # Date line is the real current date, in small caps.
+    assert win.date_label.text() == QDate.currentDate().toString(
+        "dddd, d MMMM").upper()
     # No data yet: honest empty state, no invented projects.
     assert win.empty_label.isVisible()
     assert "No recent projects yet" in win.empty_label.text()
     # Default cell status never claims a real controller is connected.
-    from PySide6.QtWidgets import QLabel
     first_card = win._cell_layout.itemAt(0).widget()
     labels = [label.text() for label in first_card.findChildren(QLabel)]
     assert "SIMULATED" in labels
@@ -73,6 +75,10 @@ def test_construction_and_greeting(screen):
     labels2 = [label.text() for label in second_card.findChildren(QLabel)]
     assert "OFFLINE" in labels2
     assert "No controller connected" in " ".join(labels2)
+    # Icon rail: the four sections, Home active, no CAD Library.
+    assert set(win._nav_buttons) == {"Home", "Projects", "Robot Library",
+                                     "Settings"}
+    assert win._nav_buttons["Home"].isChecked()
 
 
 def test_set_recent_and_search_filter(screen):
@@ -80,30 +86,52 @@ def test_set_recent_and_search_filter(screen):
     app = QApplication.instance()
     win.set_recent(_recent_items())
     app.processEvents()
-    assert len(win._project_cards) == 2
-    assert win.recent_heading.text() == "RECENT PROJECTS 2"
+    assert win._table.rowCount() == 2
+    assert win.recent_heading.text() == "Recent projects — 2 projects"
     assert not win.empty_label.isVisible()
+    assert not hasattr(win, "load_sample_card")
+    # Table contents: name / robot / welds / modified / status dot+text.
+    assert win._table.item(0, 0).text() == "T-Joint Bracket"
+    assert win._table.item(0, 1).text() == "UR12e"
+    assert win._table.item(0, 2).text() == "6"
+    assert win._table.item(0, 3).text() == "12 min ago"
+    status_texts = [label.text() for label in
+                    win._table.cellWidget(0, 4).findChildren(QLabel)]
+    assert "SIMULATED" in status_texts
+    status_texts2 = [label.text() for label in
+                     win._table.cellWidget(1, 4).findChildren(QLabel)]
+    assert "DRAFT" in status_texts2
 
     win.search_box.setText("flange")
     app.processEvents()
-    assert win.recent_heading.text() == "RECENT PROJECTS 1"
-    visible = [card for card, _item in win._project_cards if card.isVisible()]
-    assert len(visible) == 1
+    assert win.recent_heading.text() == "Recent projects — 1 project"
+    assert win._table.isRowHidden(0)
+    assert not win._table.isRowHidden(1)
 
     win.search_box.setText("")
     app.processEvents()
-    assert win.recent_heading.text() == "RECENT PROJECTS 2"
+    assert win.recent_heading.text() == "Recent projects — 2 projects"
+    assert not win._table.isRowHidden(0)
 
 
-def test_click_project_card_opens_recent(screen):
+def test_click_recent_row_opens_recent(screen):
     win, calls = screen
     app = QApplication.instance()
     win.set_recent(_recent_items())
     app.processEvents()
-    card, _item = win._project_cards[0]
-    QTest.mouseClick(card, Qt.LeftButton)
+    pos = win._table.visualRect(win._table.model().index(0, 0)).center()
+    QTest.mouseClick(win._table.viewport(), Qt.LeftButton, pos=pos)
     app.processEvents()
     assert ("open_recent", "/tmp/bracket.step") in calls
+
+
+def test_click_new_project_card(screen):
+    win, calls = screen
+    app = QApplication.instance()
+    card = win._action_cards["new_project"]
+    QTest.mouseClick(card, Qt.LeftButton)
+    app.processEvents()
+    assert "new_project" in calls
 
 
 def test_click_import_cad_card(screen):
@@ -121,7 +149,8 @@ def test_empty_recent_shows_empty_state_and_sample(screen):
     win.set_recent([])
     app.processEvents()
     assert win.empty_label.isVisible()
-    assert win.recent_heading.text() == "RECENT PROJECTS 0"
+    assert win.recent_heading.text() == "Recent projects — 0 projects"
+    assert win._table.rowCount() == 0
     assert hasattr(win, "load_sample_card")
     QTest.mouseClick(win.load_sample_card, Qt.LeftButton)
     app.processEvents()
@@ -134,10 +163,14 @@ def test_nav_and_learn_callbacks(screen):
     win._nav_buttons["Robot Library"].click()
     app.processEvents()
     assert ("nav", "Robot Library") in calls
-    # LEARN links: find the first one and click it.
+    # LEARN links: the first one is the 6-minute weld-path guide.
+    # The button shows the topic on two lines (" — " -> newline) so
+    # it fits the sidebar; the callback still gets the full topic.
+    assert LEARN_TOPICS[0].endswith("6 min guide")
+    shown = LEARN_TOPICS[0].replace(" — ", "\n")
     links = [b for b in win.findChildren(object)
-             if hasattr(b, "text") and b.text() == "Weld seam detection basics"]
+             if hasattr(b, "text") and b.text() == shown]
     assert links
     links[0].click()
     app.processEvents()
-    assert ("learn", "Weld seam detection basics") in calls
+    assert ("learn", LEARN_TOPICS[0]) in calls
