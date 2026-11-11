@@ -30,10 +30,27 @@ Interaction contract (what the user asked for, 2026-11-06):
     adds them — multi-select. Clicking empty space changes
     nothing (Clear exists for deselecting).
   * Ctrl + left-drag: orbit (rotate) the view — handled by
-    VTK's trackball camera, the UI lets the event through.
+    the UI itself with :func:`orbit_camera` (a TRUE orbit:
+    the camera position moves around the focal point). It is
+    deliberately NOT left to VTK: VTK's trackball camera maps
+    ControlKey + left-press to SPIN (roll in place — the camera
+    position never moves), so a Ctrl-drag handed to VTK rolls
+    the view instead of orbiting it. Proven 2026-11-11 with a
+    raw-VTK probe: plain left-drag put the trackball in ROTATE
+    and moved the camera from (0, 0, 3.2) to (-2.8, 0.4, 1.6);
+    the same drag with ControlKey set put it in SPIN (state 3)
+    and left the camera position at (0, 0, 3.2), only tilting
+    the view-up vector. That is the defect the user kept
+    reporting ("hold Ctrl and drag, the model doesn't move").
   * Ctrl + right-drag: pan (move) the model — handled by the
     UI with :func:`pan_shift`, grab-style (the model follows
     the cursor).
+  * Ctrl is read LIVE from every move event, not latched at
+    press time: pressing Ctrl mid-drag starts the orbit/pan,
+    releasing Ctrl mid-drag stops it. The state machine also
+    takes key press/release input (:meth:`ViewportInteraction.
+    key_press` / :meth:`key_release`) so the in-progress
+    gesture updates even when the mouse is momentarily still.
   * Scroll: zoom (VTK). Right-click (no drag): context menu.
   * Plain left-drag (no Ctrl): does nothing — it must NOT
     orbit, or a click that moves a pixel would spin the model
@@ -225,6 +242,68 @@ def _cross(a, b):
             a[0] * b[1] - a[1] * b[0]]
 
 
+def _rotate_about_axis(v, axis, angle):
+    """Rotate vector ``v`` about unit ``axis`` by ``angle`` radians
+    (right-hand rule, Rodrigues' formula)."""
+    c, s = math.cos(angle), math.sin(angle)
+    ax, ay, az = axis
+    cx, cy, cz = _cross(axis, v)
+    dot = ax * v[0] + ay * v[1] + az * v[2]
+    return [v[0] * c + cx * s + ax * dot * (1.0 - c),
+            v[1] * c + cy * s + ay * dot * (1.0 - c),
+            v[2] * c + cz * s + az * dot * (1.0 - c)]
+
+
+# Radians of camera rotation per pixel of drag. 0.005 rad/px is
+# ~0.29 deg/px — a 120 px drag orbits ~35 deg, close to the feel
+# of VTK's own ROTATE.
+ORBIT_FACTOR_RAD_PER_PX = 0.005
+
+
+def orbit_camera(position, focal_point, view_up, dx_px, dy_px,
+                 factor=ORBIT_FACTOR_RAD_PER_PX):
+    """True orbit: rotate the camera around the focal point.
+
+    ``dx_px`` > 0 means the mouse moved right, ``dy_px`` > 0 means
+    it moved down (Qt coordinates, y down). The direction matches
+    VTK's plain ROTATE, measured 2026-11-11: drag right swings
+    the camera towards -X (azimuth decreases), drag down raises
+    the camera (elevation increases).
+
+    Returns ``(new_position, new_focal_point, new_view_up)``.
+    The focal point never moves and the camera-to-focal distance
+    never changes, so this is a pure orbit — no zoom, no roll.
+    The polar angle is clamped to [~1 deg, ~179 deg] so a long
+    vertical drag cannot flip the camera over the pole.
+    """
+    pos = [float(v) for v in position]
+    foc = [float(v) for v in focal_point]
+    up = [float(v) for v in view_up]
+    offset = [p - f for p, f in zip(pos, foc)]
+    dist = math.sqrt(sum(v * v for v in offset)) or 1.0
+    view_dir = [-o / dist for o in offset]  # camera -> focal
+    right = _cross(view_dir, up)
+    right_len = math.sqrt(sum(v * v for v in right)) or 1.0
+    right = [v / right_len for v in right]
+    up_true = _cross(right, view_dir)
+    # Azimuth about the view-up axis: drag right -> camera swings
+    # towards -X, the same direction as VTK's ROTATE.
+    offset = _rotate_about_axis(offset, up_true,
+                                -float(dx_px) * factor)
+    # Elevation about the screen-right axis: drag down -> camera
+    # rises, the same direction as VTK's ROTATE. Polar angle is
+    # clamped so the camera cannot flip over the pole.
+    polar = math.acos(max(-1.0, min(1.0, sum(
+        o * u for o, u in zip(offset, up_true)) / dist)))
+    angle_e = -float(dy_px) * factor
+    new_polar = min(max(polar + angle_e, 0.02), math.pi - 0.02)
+    eff_e = new_polar - polar
+    offset = _rotate_about_axis(offset, right, eff_e)
+    new_up = _rotate_about_axis(up_true, right, eff_e)
+    return ([f + o for f, o in zip(foc, offset)],
+            list(foc), new_up)
+
+
 # ----------------------------------------------------------------------
 # Viewport interaction state machine (pure logic, no Qt / VTK)
 # ----------------------------------------------------------------------
@@ -237,7 +316,13 @@ class ViewportInteraction:
     itself or lets the event through to VTK.
 
     Actions:
-      * ``"orbit"``       — Ctrl + left-drag: let VTK orbit.
+      * ``"orbit"``       — Ctrl + left-drag: the UI orbits itself
+                            with :func:`orbit_camera`. ``move()``
+                            returns ``("orbit", (dx, dy))`` with the
+                            INCREMENTAL pixel delta since the last
+                            move, so the UI can apply it and swallow
+                            the event — VTK must never see a Ctrl
+                            left-drag (VTK would SPIN, not orbit).
       * ``"pan"``         — Ctrl + right-drag: UI pans (dx, dy).
       * ``"hover"``       — no buttons: UI runs screen picking.
       * ``"click-select"``— plain left click: UI picks + toggles.
@@ -245,15 +330,28 @@ class ViewportInteraction:
       * ``"swallow"``     — plain left-drag: eat the event so the
                             model does not orbit while selecting.
       * ``"none"``        — nothing to do.
-    ``move()`` / ``release()`` return ``(action, data)`` where
-    data is ``(x, y)`` for hover/click-select/context-menu,
-    ``(dx, dy)`` for pan, and ``None`` otherwise.
+    ``move()`` / ``release()`` / ``key_press()`` /
+    ``key_release()`` return ``(action, data)`` where data is
+    ``(x, y)`` for hover/click-select/context-menu,
+    ``(dx, dy)`` for pan/orbit, and ``None`` otherwise.
+
+    Ctrl is deliberately NOT latched at press time (the
+    2026-11-06 code stored ``_press_ctrl`` and ``move()`` never
+    even looked at its ``ctrl`` argument, so pressing or
+    releasing Ctrl mid-drag was ignored). Every event re-reads
+    the Ctrl state from its own ``ctrl`` argument, and
+    :meth:`key_press` / :meth:`key_release` update the
+    in-progress gesture live when Ctrl goes down/up while the
+    mouse is still.
     """
 
     def __init__(self):
         self._press_pos = None       # (x, y) of the press
         self._press_button = None    # "left" | "right" | "middle"
-        self._press_ctrl = False
+        self._press_ctrl = False     # Ctrl held at press time
+        self._ctrl_held = False      # Ctrl held RIGHT NOW (live)
+        self._ctrl_ever = False      # Ctrl held at any point
+                                     # during this gesture
         self._last_pos = None        # (x, y) of the last move
         self._moved_far = False      # moved past CLICK_MAX_MOVE_PX
 
@@ -264,6 +362,8 @@ class ViewportInteraction:
         self._last_pos = (float(x), float(y))
         self._press_button = button
         self._press_ctrl = bool(ctrl)
+        self._ctrl_held = bool(ctrl)
+        self._ctrl_ever = bool(ctrl)
         self._moved_far = False
         if button == "left" and ctrl:
             return "orbit"
@@ -278,23 +378,32 @@ class ViewportInteraction:
     def move(self, x, y, ctrl, buttons):
         """Mouse moved. ``buttons`` is a set like {"left"}.
 
+        ``ctrl`` is the Ctrl state of THIS event, not the press:
+        pressing Ctrl mid-drag starts the orbit/pan from the
+        next move, releasing it mid-drag stops it.
+
         Returns (action, data).
         """
         x, y = float(x), float(y)
+        self._ctrl_held = bool(ctrl)
+        if self._ctrl_held:
+            self._ctrl_ever = True
         if self._press_pos is not None:
             dx = x - self._press_pos[0]
             dy = y - self._press_pos[1]
             if math.hypot(dx, dy) > CLICK_MAX_MOVE_PX:
                 self._moved_far = True
-        if self._press_button == "left" and self._press_ctrl:
+        if self._press_button == "left" and self._ctrl_held:
+            last = self._last_pos or (x, y)
+            delta = (x - last[0], y - last[1])
             self._last_pos = (x, y)
-            return ("orbit", None)
-        if self._press_button == "right" and self._press_ctrl:
+            return ("orbit", delta)
+        if self._press_button == "right" and self._ctrl_held:
             last = self._last_pos or (x, y)
             delta = (x - last[0], y - last[1])
             self._last_pos = (x, y)
             return ("pan", delta)
-        if self._press_button in ("left", "right") and not self._press_ctrl:
+        if self._press_button in ("left", "right") and not self._ctrl_held:
             self._last_pos = (x, y)
             return ("swallow", None)
         if not buttons:
@@ -303,11 +412,47 @@ class ViewportInteraction:
         self._last_pos = (x, y)
         return ("none", None)
 
+    def key_press(self, key):
+        """A key went down during (or outside) a gesture.
+
+        ``key`` is ``"ctrl"`` for either Control key. Updates the
+        live Ctrl state so the in-progress gesture changes mode
+        immediately, even before the next mouse move. Returns
+        (action, data) describing what the gesture is now:
+        ``("orbit", (0, 0))`` / ``("pan", (0, 0))`` if a drag is
+        in progress and Ctrl just went down (zero delta — the
+        next move supplies the real one), else ``("none", None)``.
+        """
+        if str(key).lower() in ("ctrl", "control"):
+            self._ctrl_held = True
+            if self._press_button is not None:
+                self._ctrl_ever = True
+                if self._press_button == "left":
+                    return ("orbit", (0.0, 0.0))
+                if self._press_button == "right":
+                    return ("pan", (0.0, 0.0))
+        return ("none", None)
+
+    def key_release(self, key):
+        """A key went up during (or outside) a gesture.
+
+        Returns ``("swallow", None)`` if a drag is in progress
+        and Ctrl just went up — the gesture continues as a plain
+        drag (swallowed, model stops moving) — else
+        ``("none", None)``.
+        """
+        if str(key).lower() in ("ctrl", "control"):
+            self._ctrl_held = False
+            if self._press_button in ("left", "right"):
+                return ("swallow", None)
+        return ("none", None)
+
     def release(self, x, y, ctrl, button):
         """A mouse button went up. Returns (action, data)."""
         x, y = float(x), float(y)
+        self._ctrl_held = bool(ctrl)
         was_press_button = self._press_button
-        was_press_ctrl = self._press_ctrl
+        ctrl_ever = self._ctrl_ever
         moved_far = self._moved_far
         if self._press_pos is not None:
             if math.hypot(x - self._press_pos[0],
@@ -316,15 +461,20 @@ class ViewportInteraction:
         self._press_pos = None
         self._press_button = None
         self._press_ctrl = False
+        self._ctrl_held = False
+        self._ctrl_ever = False
         self._last_pos = (x, y)
         if button == "left" and was_press_button == "left":
-            if was_press_ctrl:
+            if ctrl_ever:
+                # Ctrl was held at some point in this gesture:
+                # it was an orbit attempt, never a click-select —
+                # even if Ctrl was released before the button.
                 return ("none", None)
             if not moved_far:
                 return ("click-select", (x, y))
             return ("none", None)
         if button == "right" and was_press_button == "right":
-            if was_press_ctrl:
+            if ctrl_ever:
                 return ("none", None)
             if not moved_far:
                 return ("context-menu", (x, y))
@@ -336,5 +486,7 @@ class ViewportInteraction:
         self._press_pos = None
         self._press_button = None
         self._press_ctrl = False
+        self._ctrl_held = False
+        self._ctrl_ever = False
         self._last_pos = None
         self._moved_far = False

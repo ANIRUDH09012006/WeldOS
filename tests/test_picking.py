@@ -140,7 +140,8 @@ def test_drag_is_not_a_click():
 def test_ctrl_left_drag_is_orbit_not_select():
     it = ViewportInteraction()
     assert it.press(100, 100, ctrl=True, button="left") == "orbit"
-    assert it.move(150, 120, ctrl=True, buttons={"left"})[0] == "orbit"
+    action, delta = it.move(150, 120, ctrl=True, buttons={"left"})
+    assert action == "orbit" and delta == (50.0, 20.0)
     action, _ = it.release(150, 120, ctrl=True, button="left")
     assert action == "none"  # no click-select after a Ctrl orbit
 
@@ -267,9 +268,13 @@ def test_project_edges_to_screen_offscreen():
 # events take (event filter first, then the plotter widget's own mouse
 # handlers) — and read VTK's own interactor-style state to prove whether
 # VTK saw the gesture: 0 is VTKIS_NONE (idle), anything else means a
-# rotate / pan / spin is in progress. The camera itself cannot move
-# offscreen here (the render window is 0x0 without a GL context), so
-# the style state — not the camera position — is the assertion.
+# rotate / pan / spin is in progress. Since the round-2 fix (2026-11-11)
+# the UI orbits Ctrl-drags ITSELF with orbit_camera and never lets them
+# reach VTK, so the camera position IS asserted here too: a Ctrl drag
+# must move the camera while VTK stays idle, and a plain drag must leave
+# the camera exactly where it was. (The render window is 0x0 offscreen
+# without a GL context, but camera SetPosition still persists, so the
+# position assertion works even though nothing is visibly rendered.)
 # Skipped automatically when QtGui cannot be imported (for example a
 # Linux box without libEGL) — the pure-logic tests above cover the same
 # state machine without Qt. They run on Windows.
@@ -318,6 +323,12 @@ def _vtk_state(win):
     return win.plotter._Iren.GetInteractorStyle().GetState()
 
 
+def _camera_pos(win):
+    """Active camera position as a tuple (persists offscreen even
+    though the 0x0 render window draws nothing)."""
+    return tuple(win.plotter.renderer.GetActiveCamera().GetPosition())
+
+
 def _wired_click_point(win):
     """Qt logical coords of the middle of edge 1's stubbed line."""
     sx, sy, _rh = win._display_scale()
@@ -364,14 +375,17 @@ def test_viewport_plotter_is_gated_subclass(wired_window):
 
 def test_plain_drag_via_real_delivery_never_reaches_vtk(wired_window):
     """The reported bug, end to end: a plain left-drag delivered the
-    way real mouse events are delivered must leave VTK idle."""
+    way real mouse events are delivered must leave VTK idle AND the
+    camera exactly where it was."""
     _QEvent, _QPointF, Qt, _QMouseEvent, _QApplication = _qt()
     win = wired_window
     win._clear_selection()
     x, y = _wired_click_point(win)
+    before = _camera_pos(win)
     during, after = _drag(win, x, y, Qt.LeftButton, Qt.NoModifier)
     assert during == 0  # VTK never saw the press
     assert after == 0
+    assert _camera_pos(win) == before  # camera did not move
     assert win.selected_edges == []
 
 
@@ -391,16 +405,70 @@ def test_plain_click_via_real_delivery_selects_once(wired_window):
     assert [e.id for e in win.selected_edges] == ["Edge-01"]
 
 
-def test_ctrl_drag_via_real_delivery_reaches_vtk(wired_window):
-    """Ctrl+left-drag is still let through to VTK (orbit), finishes
-    cleanly on release, and selects nothing."""
+def test_ctrl_drag_via_real_delivery_orbits_without_vtk(wired_window):
+    """Round-2 contract (2026-11-11): a Ctrl+left-drag orbits the
+    model — the camera MUST move — but VTK must never see it. The
+    old wiring let it through to VTK, where the trackball put it
+    in SPIN (roll in place): the camera position never moved, so
+    holding Ctrl and dragging did not move the model. Now the UI
+    applies orbit_camera itself and swallows the gesture, so VTK
+    stays idle throughout and nothing is selected."""
     _QEvent, _QPointF, Qt, _QMouseEvent, _QApplication = _qt()
     win = wired_window
     win._clear_selection()
     x, y = _wired_click_point(win)
+    before = _camera_pos(win)
     during, after = _drag(win, x, y, Qt.LeftButton, Qt.ControlModifier)
-    assert during != 0  # VTK took the orbit gesture
-    assert after == 0  # ...and finished it on release
+    assert during == 0  # VTK never saw the press: no SPIN
+    assert after == 0  # ...and nothing is stranded afterwards
+    assert _camera_pos(win) != before  # the camera DID orbit
+    assert win.selected_edges == []
+
+
+def test_ctrl_change_mid_drag_via_real_delivery(wired_window):
+    """Dynamic Ctrl through real delivery: pressing Ctrl mid-drag
+    starts the orbit, releasing it mid-drag stops it. The camera
+    moves only on the moves whose modifiers include Ctrl."""
+    QEvent, _QPointF, Qt, _QMouseEvent, QApplication = _qt()
+    win = wired_window
+    win._clear_selection()
+    x, y = _wired_click_point(win)
+    app = QApplication.instance()
+
+    # Press plain, drag a little (camera still), then hold Ctrl
+    # mid-drag: the camera must start moving.
+    _send_mouse(win, QEvent.MouseButtonPress, x, y,
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    _send_mouse(win, QEvent.MouseMove, x + 20, y,
+                Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+    mid_plain = _camera_pos(win)
+    _send_mouse(win, QEvent.MouseMove, x + 40, y,
+                Qt.NoButton, Qt.LeftButton, Qt.ControlModifier)
+    _send_mouse(win, QEvent.MouseMove, x + 60, y,
+                Qt.NoButton, Qt.LeftButton, Qt.ControlModifier)
+    assert _camera_pos(win) != mid_plain  # orbit started mid-drag
+    _send_mouse(win, QEvent.MouseButtonRelease, x + 60, y,
+                Qt.LeftButton, Qt.NoButton, Qt.ControlModifier)
+    app.processEvents()
+    assert _vtk_state(win) == 0
+    assert win.selected_edges == []
+
+    # And the other way: Ctrl orbit, release Ctrl mid-drag, keep
+    # dragging — the camera must stop moving.
+    _send_mouse(win, QEvent.MouseButtonPress, x, y,
+                Qt.LeftButton, Qt.LeftButton, Qt.ControlModifier)
+    _send_mouse(win, QEvent.MouseMove, x + 20, y,
+                Qt.NoButton, Qt.LeftButton, Qt.ControlModifier)
+    mid_ctrl = _camera_pos(win)
+    _send_mouse(win, QEvent.MouseMove, x + 40, y,
+                Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+    _send_mouse(win, QEvent.MouseMove, x + 60, y,
+                Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+    assert _camera_pos(win) == mid_ctrl  # orbit stopped mid-drag
+    _send_mouse(win, QEvent.MouseButtonRelease, x + 60, y,
+                Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+    app.processEvents()
+    assert _vtk_state(win) == 0
     assert win.selected_edges == []
 
 

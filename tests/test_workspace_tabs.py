@@ -11,6 +11,10 @@
     back to True because the Geometry-tab Edge button's toggled
     lambda always called _set_select_mode(True).
 
+Round-2 ribbon cleanup (2026-11-11, items 1 and 3) is covered
+at the bottom of this file: CAD "Load Sample" / Classify group
+gone, Simulation Verify + Analyse groups gone.
+
 Offscreen, importorskip pattern like tests/test_gui_smoke.py.
 """
 import os
@@ -144,8 +148,79 @@ def test_cad_ribbon_group_titles_kept(window):
 
     titles = [lbl.text() for lbl in
               window.ribbon_stack.widget(0).findChildren(QLabel)]
-    for group in ("Import", "Detect", "Classify", "Modify", "Inspect"):
+    for group in ("Import", "Detect", "Modify", "Inspect"):
         assert group in titles
+    # Classify group removed 2026-11-11 (round-2 item 1).
+    assert "Classify" not in titles
+
+
+# ----------------------------------------------------------------------
+# Round 2 (2026-11-11) — ribbon cleanup, items 1 and 3
+# ----------------------------------------------------------------------
+def test_cad_ribbon_round2_removals(window):
+    """Item 1: "Load Sample" gone from Import; "Seam Type" and
+    "Verify" gone with the whole Classify group. The rest of the
+    CAD ribbon stays."""
+    texts = _button_texts(window, 0)
+    joined = " | ".join(texts)
+    assert "Load Sample" not in joined
+    assert "Seam Type" not in joined
+    assert "Verify" not in joined
+    for kept in ("Import CAD", "Auto Detect", "Pick Edge", "Pick Face",
+                 "Select All", "Clear", "Move Model", "Measure",
+                 "Material"):
+        assert kept in texts
+
+
+def test_simulation_ribbon_round2_removals(window):
+    """Item 3: "Full Simulation" (Analyse group) and "Reach Map" /
+    "Collision Check" (Verify group) gone with both groups. The
+    Run group (Simulate, Reset, Record) stays."""
+    texts = _button_texts(window, 2)
+    joined = " | ".join(texts)
+    assert "Full Simulation" not in joined
+    assert "Reach Map" not in joined
+    assert "Collision Check" not in joined
+    for kept in ("Simulate", "Reset", "Record"):
+        assert kept in texts
+
+
+def test_simulation_ribbon_group_titles_round2(window):
+    from PySide6.QtWidgets import QLabel
+
+    titles = [lbl.text() for lbl in
+              window.ribbon_stack.widget(2).findChildren(QLabel)]
+    assert "Run" in titles
+    assert "Verify" not in titles
+    assert "Analyse" not in titles
+
+
+def test_check_reach_still_reachable_without_ribbon(window, monkeypatch):
+    """_check_reach lost both ribbon buttons but is still called
+    from the viewport context menu and the Design Shortcuts popup,
+    so the method must still exist and run (dialog stubbed out —
+    QMessageBox.information is modal and would hang offscreen)."""
+    import ui.main_window as mw
+
+    shown = []
+    monkeypatch.setattr(
+        mw.QMessageBox, "information",
+        lambda *args, **kwargs: shown.append(args[1]))
+    assert callable(window._check_reach)
+    window._check_reach()  # no edges selected -> "Nothing selected"
+    assert shown == ["Nothing selected"]
+    window._select_all_edges()
+    window._check_reach()  # reachability report for the selection
+    assert shown[-1] == "Check Reach — UR12e (1300 mm)"
+    window._clear_selection()
+
+
+def test_load_sample_still_reachable_without_ribbon(window):
+    """load_sample_model lost its ribbon button but is still called
+    from the Home screen and the Design Shortcuts popup, so the
+    method must still exist and load the sample."""
+    assert callable(window.load_sample_model)
+    assert window.load_sample_model() is True
 
 
 def test_pick_face_mutually_exclusive_with_pick_edge(window):

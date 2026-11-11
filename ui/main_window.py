@@ -74,11 +74,15 @@ from PySide6.QtWidgets import (
 from cad.faces import build_faces, pick_face_on_screen, project_faces_to_screen
 from cad.geometry import transform_edge, transform_point
 from cad.loader import load_cad
+from cad.measure import MEASURE_HINT, MeasureState
 from cad.picking import (
-    ViewportInteraction, pan_shift, pick_edge_on_screen,
+    ViewportInteraction, orbit_camera, pan_shift, pick_edge_on_screen,
     project_edges_to_screen,
 )
-from cad.view import edge_to_lines_array, vertices_faces_to_pyvista
+from cad.view import (
+    clear_measure_markers, draw_measure_result, edge_to_lines_array,
+    vertices_faces_to_pyvista,
+)
 from core.exporter import export_edge_points, export_job, export_urscript
 from core.job import JobRunner, WeldJob
 from core.models import Seam
@@ -213,6 +217,8 @@ class MainWindow(QMainWindow):
         self._updating_edge_list = False
         self._select_mode = True
         self._pick_mode = "edge"  # "edge" | "face" — CAD ribbon mode
+        self._measure = MeasureState()
+        self._measure_mode = False  # Measure mode (CAD ribbon toggle)
         self._face_set = None  # cad.faces.FaceSet for the loaded model
         self._hover_face = None
         self._hover_face_edge_ids: list = []
@@ -353,7 +359,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("Detect Welds", self._auto_detect)
         tools_menu.addAction("Generate Paths", self.generate_path)
         tools_menu.addAction("Collision Check", lambda: self._part2("Collision Check"))
-        tools_menu.addAction("Measure  M", self._measure_selected)
+        tools_menu.addAction("Measure  M", self._toggle_measure_mode)
         settings_menu = menu_bar.addMenu("Settings")
         units = settings_menu.addAction("Units: Millimetre")
         units.setCheckable(True)
@@ -439,7 +445,9 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F6"), self).activated.connect(self._fit_view)
         QShortcut(QKeySequence("F11"), self).activated.connect(self._toggle_fullscreen)
         QShortcut(QKeySequence("m"), self).activated.connect(
-            lambda: self._guarded_shortcut(self._measure_selected))
+            lambda: self._guarded_shortcut(self._toggle_measure_mode))
+        QShortcut(QKeySequence("Escape"), self).activated.connect(
+            lambda: self._set_measure_mode(False))
 
     def _guarded_shortcut(self, fn):
         focus = self.focusWidget()
@@ -722,13 +730,15 @@ class MainWindow(QMainWindow):
         self.face_button = self._ribbon_button(
             "Pick Face", self._set_face_mode,
             checkable=True, checked=False)
+        self.measure_button = self._ribbon_button(
+            "Measure", self._set_measure_mode,
+            checkable=True, checked=False)
         self.trajectory_button = self._ribbon_button(
             "Trajectory", self._toggle_trajectory_layer,
             checkable=True, checked=True)
         self.ribbon_stack.addWidget(self._ribbon_page([
             ("Import", [
                 self._ribbon_button("Import CAD", self.open_cad),
-                self._ribbon_button("Load Sample", self.load_sample_model),
             ]),
             # The dark design has no Weld Detection tab — its Part 1
             # tools (Pick Edge, Auto Detect, Select All, Clear) live
@@ -740,15 +750,16 @@ class MainWindow(QMainWindow):
                 self._ribbon_button("Select All", self._select_all_edges),
                 self._ribbon_button("Clear", self._clear_selection),
             ]),
-            ("Classify", [
-                self._ribbon_button("Seam Type", self._focus_seam_type),
-                self._ribbon_button("Verify", self._check_reach),
-            ]),
+            # Classify group removed 2026-11-11 (round-2 item 1):
+            # "Seam Type" and "Verify" buttons gone. The methods
+            # stay — _focus_seam_type is now unreferenced, _check_reach
+            # is still called from the context menu and the
+            # Design Shortcuts popup (S key).
             ("Modify", [
                 self._ribbon_button("Move Model", self._show_move_dialog),
             ]),
             ("Inspect", [
-                self._ribbon_button("Measure", self._measure_selected),
+                self.measure_button,
                 self._ribbon_button("Material", lambda: self.right_tabs.setCurrentIndex(1)),
             ]),
         ]))
@@ -776,13 +787,11 @@ class MainWindow(QMainWindow):
                 self._ribbon_button("Reset", self._reset_playback),
                 self._part2_btn("Record", "Record Simulation"),
             ]),
-            ("Verify", [
-                self._part2_btn("Collision Check", "Collision Check"),
-                self._ribbon_button("Reach Map", self._check_reach),
-            ]),
-            ("Analyse", [
-                self._part2_btn("Full Simulation", "Full Simulation"),
-            ]),
+            # Verify and Analyse groups removed 2026-11-11
+            # (round-2 item 3): "Reach Map", "Collision Check" and
+            # "Full Simulation" buttons gone. _check_reach stays —
+            # still called from the context menu and the Design
+            # Shortcuts popup (S key).
         ]))
         # No Optimization tab (removed 2026-11-10, feedback fix):
         # its tools were all Part 2 placeholders except Reposition
@@ -806,6 +815,8 @@ class MainWindow(QMainWindow):
         return ribbon
 
     def _set_select_mode(self, on: bool):
+        if on and getattr(self, "_measure_mode", False):
+            self._set_measure_mode(False)
         self._select_mode = on
         if getattr(self, "select_button", None) is not None:
             self.select_button.blockSignals(True)
@@ -841,6 +852,8 @@ class MainWindow(QMainWindow):
         the Geometry-tab Edge button (whose toggled lambda always
         called _set_select_mode(True)) is gone with that tab.
         """
+        if on and getattr(self, "_measure_mode", False):
+            self._set_measure_mode(False)
         if on:
             self._pick_mode = "face"
             if not self._select_mode:
@@ -858,6 +871,90 @@ class MainWindow(QMainWindow):
             self.face_button.blockSignals(True)
             self.face_button.setChecked(on)
             self.face_button.blockSignals(False)
+
+    def _set_measure_mode(self, on: bool):
+        """Measure mode toggle (CAD ribbon Inspect group).
+
+        Mutually exclusive with Pick Edge / Pick Face: entering
+        Measure unchecks both mode buttons (they are mode
+        indicators; _select_mode itself is left alone), and
+        entering Pick Edge / Pick Face exits Measure first.
+        Locked by default: Esc or toggling Measure off exits the
+        mode and clears the markers. While on, viewport clicks
+        measure instead of selecting (see _measure_at).
+        """
+        on = bool(on)
+        if on == getattr(self, "_measure_mode", False):
+            return
+        self._measure_mode = on
+        if getattr(self, "measure_button", None) is not None:
+            self.measure_button.blockSignals(True)
+            self.measure_button.setChecked(on)
+            self.measure_button.blockSignals(False)
+        if on:
+            self._pick_mode = "edge"
+            if getattr(self, "face_button", None) is not None:
+                self.face_button.blockSignals(True)
+                self.face_button.setChecked(False)
+                self.face_button.blockSignals(False)
+            if getattr(self, "select_button", None) is not None:
+                self.select_button.blockSignals(True)
+                self.select_button.setChecked(False)
+                self.select_button.blockSignals(False)
+            self._set_hover_edge(None)
+            self._set_hover_face(None)
+            self.statusBar().showMessage(MEASURE_HINT)
+        else:
+            self._measure.esc()
+            try:
+                clear_measure_markers(self.plotter)
+            except Exception:
+                pass
+            if (getattr(self, "select_button", None) is not None
+                    and self._select_mode):
+                self.select_button.blockSignals(True)
+                self.select_button.setChecked(True)
+                self.select_button.blockSignals(False)
+            self.statusBar().showMessage(self._default_status())
+
+    def _toggle_measure_mode(self):
+        """Tools menu / M shortcut: toggle Measure mode."""
+        self._set_measure_mode(not getattr(self, "_measure_mode", False))
+
+    def _measure_at(self, x, y):
+        """Click at Qt coords (x, y) in Measure mode: place a vertex
+        point or measure the clicked edge (cad/measure.py). Does
+        NOT toggle edge selection."""
+        dx, dy = self._qt_to_display(x, y)
+        kind, result = self._measure.click(dx, dy, self._project_edges())
+        if kind == "edge" and result.get("edge_id"):
+            edge = next((e for e in self.all_edges
+                         if e.id == result["edge_id"]), None)
+            if edge is not None:
+                self._apply_edge_style(edge, hovered=True)
+        try:
+            draw_measure_result(self.plotter, result)
+        except Exception:
+            pass
+        self.pick_label.setText(result["display"])
+        self.statusBar().showMessage(result["display"])
+
+    def _measure_selected_edge(self):
+        """Context-menu / shortcuts path: measure already-selected
+        edge(s) WITHOUT entering Measure mode (old dialog content,
+        now via cad/measure.py)."""
+        if not self.selected_edges:
+            QMessageBox.information(self, "Nothing selected",
+                                    "Select one or more edges first — "
+                                    "hover to highlight, click to select.")
+            return
+        result = self._measure.measure_selected_edges(self.selected_edges)
+        try:
+            draw_measure_result(self.plotter, result)
+        except Exception:
+            pass
+        self.pick_label.setText(result["display"])
+        QMessageBox.information(self, "Measure", result["display"])
 
     def _toggle_labels(self, on: bool):
         self._labels_on = on
@@ -1788,7 +1885,7 @@ class MainWindow(QMainWindow):
             ("Front View", self._view_front),
             ("Right View", self._view_right),
             ("Isometric View", self._view_iso),
-            ("Measure Selected Edge", self._measure_selected),
+            ("Measure Selected Edge", self._measure_selected_edge),
             ("Check Reach (UR12e)", self._check_reach),
             ("Preview Points", self.preview_points),
             ("Export Edge Points CSV…", self.export_edge_csv),
@@ -1904,7 +2001,10 @@ class MainWindow(QMainWindow):
                 return False  # Select off: let VTK orbit.
             action = self._interaction.press(
                 event.position().x(), event.position().y(), ctrl, button)
-            return action in ("swallow", "pan")
+            # Ctrl+left press is swallowed too: the UI orbits itself
+            # (true orbit via orbit_camera) — VTK would SPIN instead,
+            # so it must never see a Ctrl drag (round-2 item 4).
+            return action in ("swallow", "pan", "orbit")
         if etype == QEvent.MouseMove:
             buttons = set()
             held = event.buttons()
@@ -1918,7 +2018,9 @@ class MainWindow(QMainWindow):
             action, data = self._interaction.move(
                 event.position().x(), event.position().y(), ctrl, buttons)
             if action == "orbit":
-                return False  # VTK orbits on Ctrl+left-drag.
+                dx, dy = data
+                self._orbit_by(dx, dy)
+                return True  # UI orbits itself; VTK must not see it.
             if action == "pan":
                 dx, dy = data
                 self._pan_by(dx, dy)
@@ -1937,7 +2039,10 @@ class MainWindow(QMainWindow):
             action, data = self._interaction.release(
                 event.position().x(), event.position().y(), ctrl, button)
             if action == "click-select":
-                self._pick_at(data[0], data[1])
+                if getattr(self, "_measure_mode", False):
+                    self._measure_at(data[0], data[1])
+                else:
+                    self._pick_at(data[0], data[1])
                 return True
             if action == "context-menu":
                 self._show_viewport_menu(event.globalPosition().toPoint())
@@ -1946,13 +2051,24 @@ class MainWindow(QMainWindow):
             # Returning True here would strand VTK's trackball in
             # ROTATE / PAN, and the model would then move on later
             # hover moves even though no button is held.
-            if button == "left" and ctrl:
-                return False  # end of a Ctrl orbit: VTK finishes it
+            # (No Ctrl-left case here any more: VTK never saw a Ctrl
+            # press — the UI orbits itself — so there is nothing
+            # for it to finish.)
             if button == "middle":
                 return False  # end of a middle-button pan: VTK finishes it
             if button == "left" and not ctrl and not self._select_mode:
                 return False  # end of a Select-off orbit: VTK finishes it
             return True  # swallow drag-ends / Ctrl-pan release
+        if etype in (QEvent.KeyPress, QEvent.KeyRelease):
+            # Ctrl pressed/released mid-drag updates the in-progress
+            # gesture live (round-2 item 4). Consulted once, here in
+            # the filter only — the widget has no key handler.
+            if event.key() == Qt.Key_Control:
+                if etype == QEvent.KeyPress:
+                    self._interaction.key_press("ctrl")
+                else:
+                    self._interaction.key_release("ctrl")
+            return False  # keys always reach the widget too
         if etype == QEvent.MouseButtonDblClick:
             if event.button() == Qt.LeftButton:
                 return True
@@ -2220,6 +2336,27 @@ class MainWindow(QMainWindow):
         self._set_hover_edge(None)
         self._render()
 
+    def _orbit_by(self, dx_px, dy_px):
+        """Ctrl + left-drag orbit: rotate the camera around the focal
+        point (true orbit — VTK would SPIN instead, so the UI does
+        it itself with cad.picking.orbit_camera)."""
+        try:
+            camera = self.plotter.renderer.GetActiveCamera()
+            pos = list(camera.GetPosition())
+            foc = list(camera.GetFocalPoint())
+            up = list(camera.GetViewUp())
+        except Exception:
+            return
+        new_pos, new_foc, new_up = orbit_camera(pos, foc, up, dx_px, dy_px)
+        try:
+            camera.SetPosition(*new_pos)
+            camera.SetFocalPoint(*new_foc)
+            camera.SetViewUp(*new_up)
+        except Exception:
+            return
+        self._set_hover_edge(None)
+        self._render()
+
     # -- right-click context menu ---------------------------------------
     def _show_viewport_menu(self, global_pos):
         menu = QMenu(self)
@@ -2229,7 +2366,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction("Right", self._view_right)
         view_menu.addAction("Isometric", self._view_iso)
         view_menu.addAction("Fit View", self._fit_view)
-        menu.addAction("Measure Selected Edge", self._measure_selected)
+        menu.addAction("Measure Selected Edge", self._measure_selected_edge)
         menu.addAction("Check Reach (UR12e)", self._check_reach)
         menu.addSeparator()
         menu.addAction("Select All Edges", self._select_all_edges)
@@ -2269,6 +2406,12 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "plotter") or self.display_vertices is None:
             return
         self._hover_edge = None
+        # Measure markers belong to the old model's coordinates.
+        self._measure.esc()
+        try:
+            clear_measure_markers(self.plotter)
+        except Exception:
+            pass
         try:
             pv_mesh = vertices_faces_to_pyvista(self.display_vertices, self.display_faces)
         except Exception as exc:
@@ -2639,20 +2782,6 @@ class MainWindow(QMainWindow):
             f"(min angle {params.get('min_angle', 25):.0f}°, "
             f"min length {min_len:.0f} mm).")
         self._refresh_edge_views()
-
-    def _measure_selected(self):
-        if not self.selected_edges:
-            QMessageBox.information(self, "Nothing selected",
-                                    "Select one or more edges first — "
-                                    "hover to highlight, click to select.")
-            return
-        lines = [f"{self._weld_id_for(e)} ({e.id}): {e.length_mm:.1f} mm"
-                 for e in self.selected_edges]
-        total = sum(e.length_mm for e in self.selected_edges)
-        QMessageBox.information(
-            self, "Measure",
-            "\n".join(lines) + f"\n\nTotal: {total:.1f} mm "
-            f"on {len(self.selected_edges)} edge(s).")
 
     def _check_reach(self):
         if not self.selected_edges:

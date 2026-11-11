@@ -32,8 +32,9 @@ then made in code on 2026-11-10 (feedback fix, items 2–3):
 the Geometry and Optimization tabs are removed, and the CAD
 ribbon gained Pick Face (see "What changed 2026-11-10 —
 feedback fixes" below). The Weld Detection tools live in the
-CAD tab ribbon (Detect + Classify groups); there is no separate
-Weld Detection tab in the dark design. The old ribbon's Edit
+CAD tab ribbon (Detect group); there is no separate
+Weld Detection tab in the dark design. (The Classify group —
+Seam Type / Verify — was removed 2026-11-11, round-2 item 1.) The old ribbon's Edit
 Seams group (Merge / Split / Flip) was dropped with it — those
 are Part 2 features anyway.
 
@@ -100,8 +101,7 @@ says plainly that Part 1 targets the UR12e.
 - **Tab bar:** Home, CAD, Path Generation, Simulation, Robot.
   Each tab has its own ribbon (icon + label groups; the CAD tab
   carries the Weld Detection tools as Detect: Auto Detect /
-  Pick Edge / Pick Face / Select All / Clear, and Classify:
-  Seam Type / Verify). The Geometry and Optimization tabs were
+  Pick Edge / Pick Face / Select All / Clear). The Geometry and Optimization tabs were
   removed 2026-11-10 (feedback fix): Geometry's only real tool
   was Pick Edge, already in the CAD ribbon, and Optimization's
   tools were Part 2 placeholders except Reposition Base, which
@@ -160,7 +160,9 @@ and then it says Part 2).
 
 Workflow:
 1. `Import CAD` — load STL, STEP, STP, IGES or IGS.
-   Or `Load Sample` / drag-and-drop a file onto the window.
+   Or load the sample from the Home screen, or press `S` for
+   Design Shortcuts → `Load Sample Model`; or drag-and-drop a
+   file onto the window.
    Try `data/two_plates.stl` (two plates, 200 mm joint).
    STL gives 16 sharp feature edges; STEP gives true CAD edges.
 2. **Select edges** — hover to highlight orange, click to
@@ -225,10 +227,10 @@ or click it in the Browser tree. Plus Select All / Clear.
 The viewport no longer calls `plotter.clear()` on redraw,
 which used to wipe the picking callback. Errors are shown
 with their full message instead of being swallowed.
-If a file still will not load, use **Load Sample** in the
-toolbar — if the sample model loads, the problem is the
-file, not the app. You can also drag-and-drop a CAD file
-onto the window.
+If a file still will not load, load the sample from the Home
+screen (or `S` → `Load Sample Model`) — if the sample model
+loads, the problem is the file, not the app. You can also
+drag-and-drop a CAD file onto the window.
 
 ## What was fixed 2026-11-06 — edge selection still did not work
 
@@ -263,8 +265,9 @@ click vs drag, Ctrl orbit/pan, hover, right-click menu) plus
 a real offscreen VTK projection test, and offscreen GUI smoke
 tests that drive the real main window with synthetic mouse
 events — hover highlights, click selects, second click
-multi-selects, Ctrl+left is let through to VTK, Ctrl+right
-pans the camera. The GUI smoke tests run offscreen on Linux
+multi-selects, Ctrl+left-drag is orbited by the UI itself
+(VTK would SPIN instead — see the 2026-11-11 note below),
+Ctrl+right pans the camera. The GUI smoke tests run offscreen on Linux
 only if QtGui imports (they skip without libEGL); on Windows
 they run normally. The 3D viewport itself renders blank
 offscreen on this Linux VM ("QOpenGLWidget: Failed to create
@@ -530,6 +533,67 @@ Properties / Welding / Robot panel (the Browser is on the left).
   "Robot Library" in the 72 px rail. The `iconNav` QSS selectors
   in `ui/theme.py` moved from `QPushButton` to `QToolButton` to
   match.
+
+## What changed 2026-11-11 — round-2 ribbon cleanup (items 1 and 3)
+
+- **CAD ribbon (item 1):** "Load Sample" removed from the Import
+  group (Import CAD stays); "Seam Type" and "Verify" removed with
+  the whole Classify group. The sample is still loadable from the
+  Home screen and from Design Shortcuts (`S` → Load Sample Model),
+  and the viewport hint still says "Or: Load Sample" — it now
+  points at those, not at a ribbon button. `load_sample_model`,
+  `_check_reach` and `_focus_seam_type` are kept as methods:
+  `load_sample_model` is still called from Home + Shortcuts,
+  `_check_reach` from the viewport context menu + Shortcuts,
+  `_focus_seam_type` is now unreferenced but left in place.
+- **Simulation ribbon (item 3):** "Full Simulation" removed with
+  the whole Analyse group; "Reach Map" and "Collision Check"
+  removed with the whole Verify group. The Run group (Simulate,
+  Reset, Record) is unchanged. Ribbon page mapping is unchanged
+  (CAD 0, Path Generation 1, Simulation 2, Robot 3).
+- `ui/icons.py` `BUTTON_ICONS` / `ICON_COLORS` entries for the
+  removed buttons were deliberately left in place: `test_icons.py`
+  asserts their colours, and the entries are harmless.
+
+## What changed 2026-11-11 — round-2 Measure mode (item 2)
+
+- **Measure mode (CAD ribbon, Inspect group, `M` key, Tools
+  menu):** a toggle, mutually exclusive with Pick Edge / Pick
+  Face; Esc or toggling it off exits and clears the markers.
+  Click a **vertex** (an edge start/end point) to place point 1
+  (orange marker), click a second vertex for point 2 (second
+  marker + a line between them) and the distance in mm shows
+  in the status bar and the pick label ("Distance: 200.0 mm").
+  Clicking a third vertex starts a new measurement. Click an
+  **edge** away from its ends instead and it shows that edge's
+  length and highlights it. The logic is pure and unit-tested
+  in `cad/measure.py` (12 px screen tolerance, same as edge
+  picking); markers are named PyVista actors, never
+  `plotter.clear()`. The old "select edges first, then Measure
+  shows lengths" dialog is gone — entering Measure mode is the
+  behaviour now. Right-click → "Measure Selected Edge" still
+  works without entering the mode (per-edge lengths + total).
+
+## What changed 2026-11-11 — round-2 Ctrl-drag (item 4)
+
+- **Two real defects, both proved, not guessed.** (1) VTK's
+  trackball maps Ctrl+left-drag to SPIN (roll in place) — a
+  raw VTK probe showed the camera position does not move at
+  all, only the view-up tilts — so holding Ctrl and dragging
+  could never move the model, whatever the gate did. Ctrl+left
+  drag is now a **true orbit done by the UI itself**
+  (`cad/picking.py: orbit_camera`, rotate around the focal
+  point, no roll, 0.005 rad/px) and never reaches VTK.
+  (2) Ctrl was **latched at press time** in
+  `ViewportInteraction` — `move()` never looked at its `ctrl`
+  argument — so pressing or releasing Ctrl mid-drag did
+  nothing. Ctrl state is now re-read from every move event
+  (plus key press/release events), so a drag starts/stops
+  moving the model with the key, not the press. Releasing
+  Ctrl mid-drag also suppresses the click-select that would
+  otherwise fire on release. Plain left-drag still does
+  nothing and a plain click still selects; Ctrl+right-drag
+  pan is unchanged.
 
 ## Notes for developers (Qt quirks found on 2026-11-06)
 

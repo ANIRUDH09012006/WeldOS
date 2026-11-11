@@ -18,6 +18,92 @@ swallowed with `except: pass`.
 """
 import numpy as np
 
+# Measure-marker actor names (round 2, item 2). Named actors, so the
+# UI can clear them with remove_actor() — plotter.clear() is never
+# used in this app (it would wipe the model and the edges too).
+MEASURE_MARKER_1 = "measure-marker-1"
+MEASURE_MARKER_2 = "measure-marker-2"
+MEASURE_LINE = "measure-line"
+MEASURE_MARKER_NAMES = (MEASURE_MARKER_1, MEASURE_MARKER_2, MEASURE_LINE)
+MEASURE_MARKER_COLOR = "#F97316"  # same orange as a selected edge
+MEASURE_MARKER_SIZE = 12
+MEASURE_LINE_WIDTH = 3
+
+
+def draw_measure_marker(plotter, point, name=MEASURE_MARKER_1,
+                        color=MEASURE_MARKER_COLOR,
+                        point_size=MEASURE_MARKER_SIZE):
+    """Draw a marker dot at a 3D point, as a named actor.
+
+    ``point`` is [x, y, z] in mm. Replaces any marker already under
+    ``name`` (remove + re-add), so calling it twice for point 1
+    moves the marker instead of stacking actors. Uses add_points,
+    like the TCP marker in ui/main_window.py.
+    """
+    coords = np.array([[float(point[0]), float(point[1]), float(point[2])]],
+                      dtype=float)
+    try:
+        plotter.remove_actor(name)
+    except Exception:
+        pass
+    plotter.add_points(coords, name=name, color=color,
+                       point_size=point_size)
+
+
+def draw_measure_line(plotter, point_a, point_b, name=MEASURE_LINE,
+                      color=MEASURE_MARKER_COLOR, width=MEASURE_LINE_WIDTH):
+    """Draw a line between two 3D points, as a named actor.
+
+    Replaces any line already under ``name``. A degenerate line
+    (both points the same) draws nothing and removes the old line.
+    """
+    try:
+        plotter.remove_actor(name)
+    except Exception:
+        pass
+    a = np.asarray(point_a, dtype=float)
+    b = np.asarray(point_b, dtype=float)
+    if np.allclose(a, b):
+        return
+    lines = np.array([a, b], dtype=float)
+    plotter.add_lines(lines, name=name, color=color, width=width)
+
+
+def clear_measure_markers(plotter):
+    """Remove all measure markers / lines. Never calls plotter.clear().
+
+    Called on Esc, on leaving Measure mode, and when the model is
+    loaded / cleared (the markers belong to the old model's
+    coordinates). Missing actors are ignored.
+    """
+    for name in MEASURE_MARKER_NAMES:
+        try:
+            plotter.remove_actor(name)
+        except Exception:
+            pass
+
+
+def draw_measure_result(plotter, result):
+    """Draw a cad.measure result dict (one call for the coordinator).
+
+    * "vertex1": marker 1 only (any stale marker 2 / line cleared).
+    * "vertex2": markers 1 + 2 and the line between them.
+    * "edge": the edge's start->end line only (no vertex markers).
+    * "none" / "edges": clears the markers (an "edges" result is a
+      multi-edge list for a dialog, with no single line to draw).
+    """
+    kind = (result or {}).get("kind")
+    clear_measure_markers(plotter)
+    points = (result or {}).get("points_3d") or []
+    if kind == "vertex1" and len(points) >= 1:
+        draw_measure_marker(plotter, points[0], name=MEASURE_MARKER_1)
+    elif kind == "vertex2" and len(points) >= 2:
+        draw_measure_marker(plotter, points[0], name=MEASURE_MARKER_1)
+        draw_measure_marker(plotter, points[1], name=MEASURE_MARKER_2)
+        draw_measure_line(plotter, points[0], points[1])
+    elif kind == "edge" and len(points) >= 2:
+        draw_measure_line(plotter, points[0], points[1])
+
 
 def trimesh_to_pyvista(mesh):
     """trimesh -> pyvista.PolyData. Raises a clear error if it fails."""

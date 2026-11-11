@@ -4,8 +4,9 @@ Runs the real MainWindow (offscreen platform), loads the sample
 model, and drives the actual viewport event filter with synthetic
 mouse events: hover highlights an edge, a click selects it, a
 second click on another edge multi-selects, clicking again
-deselects, Ctrl+left is let through to VTK (orbit) instead of
-selecting, and Ctrl+right pans the camera.
+deselects, Ctrl+left-drag is orbited by the UI itself (VTK would
+SPIN — roll in place — instead of orbiting) instead of selecting,
+and Ctrl+right pans the camera.
 
 Skipped automatically when QtGui cannot be imported (for
 example a Linux box without libEGL) — the pure-logic tests in
@@ -112,15 +113,25 @@ def test_click_second_edge_multi_selects_then_deselects(window):
     assert window.selected_edges == []
 
 
-def test_ctrl_left_press_is_let_through_to_vtk(window):
+def test_ctrl_left_press_is_swallowed_and_ui_orbits(window):
+    # Round-2 item 4: Ctrl+left-drag is a true orbit done by the UI —
+    # VTK would SPIN (roll in place) instead, so the press is
+    # swallowed and the camera moves through _orbit_by, while no
+    # edge is selected.
     edge = window.all_edges[0]
+    camera = window.plotter.renderer.GetActiveCamera()
+    before = list(camera.GetPosition())
     x, y = _qt_pos_of_edge_midpoint(window, edge)
     ev = _mouse_event(QEvent.MouseButtonPress, x, y,
                       Qt.LeftButton, Qt.LeftButton, Qt.ControlModifier)
-    assert window.eventFilter(window.plotter, ev) is False  # VTK orbits
-    ev = _mouse_event(QEvent.MouseButtonRelease, x, y,
+    assert window.eventFilter(window.plotter, ev) is True  # swallowed
+    ev = _mouse_event(QEvent.MouseMove, x + 60, y,
+                      Qt.NoButton, Qt.LeftButton, Qt.ControlModifier)
+    assert window.eventFilter(window.plotter, ev) is True
+    ev = _mouse_event(QEvent.MouseButtonRelease, x + 60, y,
                       Qt.LeftButton, Qt.NoButton, Qt.ControlModifier)
     window.eventFilter(window.plotter, ev)
+    assert list(camera.GetPosition()) != before  # camera orbited
     assert edge not in window.selected_edges  # no selection happened
 
 
