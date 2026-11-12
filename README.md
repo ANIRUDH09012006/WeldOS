@@ -181,6 +181,11 @@ Workflow:
    with the tangent normalised to length 1.
    Example: `data/example_edge_points.csv` — 202 points from the
    two 200 mm joint edges, every 2 mm.
+   `Export ROS CSV…` (same menu) saves the same points in the
+   format the ROS 2 side reads — `X_mm, Y_mm, Z_mm, Tx, Ty, Tz, Edge_ID`
+   with Edge_ID as 0, 1, 2… in selection order — so the file can be
+   traced by `move_csv_path` in WeldOS-ROS2 with no conversion step.
+   See `core/exporter.py: export_ros_csv` and `tests/test_ros_export.py`.
 5. **Export Job** — JSON of the moves, or the URScript preview
    from Flow step 8 (marked not validated).
 

@@ -50,6 +50,53 @@ def export_edge_points(edges, out_path: str | Path, step_mm: float = 2.0) -> dic
     return {"csv": str(out_path), "edges": len(edges), "points": total_points}
 
 
+def export_ros_csv(edges, out_path: str | Path, step_mm: float = 2.0) -> dict:
+    """Export sampled points in the ROS `move_csv_path` CSV format.
+
+    This is the Part 1 -> Part 2 CSV bridge (CSV only for now; a JSON
+    handover comes later). It writes exactly the columns that
+    `move_csv_path.py` in WeldOS-ROS2 requires — no more, no less::
+
+        X_mm, Y_mm, Z_mm, Tx, Ty, Tz, Edge_ID
+
+    Mapping from the WeldOS edge CSV (`export_edge_points`):
+      * X/Y/Z_mm are the same sampled points, in mm, same rounding.
+      * Tx/Ty/Tz are the same normalised tangents, copied verbatim.
+      * Edge_ID is an integer: the edge's index in selection order
+        (0, 1, 2, ...). WeldOS edge ids are strings like "Edge-01",
+        which the ROS loader cannot parse (`int(float(Edge_ID))`),
+        so the original id is NOT written to the file — it is returned
+        in ``edge_map`` (``{Edge_ID: edge.id}``) for traceability.
+
+    Known limitation, unchanged on purpose: `move_csv_path` reads
+    Tx/Ty/Tz but currently drives every waypoint with a fixed
+    tool-down orientation, so the tangents travel with the file but
+    do not steer the torch yet. The WeldOS CSV from
+    `export_edge_points` is untouched by this function.
+
+    Returns {"csv": path, "edges": n, "points": n, "edge_map": {...}}.
+    """
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    total_points = 0
+    edge_map = {}
+    with out_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["X_mm", "Y_mm", "Z_mm", "Tx", "Ty", "Tz", "Edge_ID"])
+        for edge_id, edge in enumerate(edges):
+            edge_map[edge_id] = edge.id
+            for point in edge.sample(step_mm=step_mm):
+                writer.writerow([round(point.x, 3), round(point.y, 3),
+                                 round(point.z, 3),
+                                 round(point.tangent_x, 6),
+                                 round(point.tangent_y, 6),
+                                 round(point.tangent_z, 6),
+                                 edge_id])
+                total_points += 1
+    return {"csv": str(out_path), "edges": len(edges),
+            "points": total_points, "edge_map": edge_map}
+
+
 def export_urscript(moves, out_path: str | Path,
                     program_name: str = "WELDOS_WELD") -> dict:
     """Write a URScript preview of a job's moves.

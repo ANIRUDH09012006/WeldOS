@@ -83,7 +83,7 @@ from cad.view import (
     clear_measure_markers, draw_measure_result, edge_to_lines_array,
     vertices_faces_to_pyvista,
 )
-from core.exporter import export_edge_points, export_job, export_urscript
+from core.exporter import export_edge_points, export_job, export_ros_csv, export_urscript
 from core.job import JobRunner, WeldJob
 from core.models import Seam
 from robot.driver import SimulatedRobotDriver
@@ -2373,6 +2373,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Clear Selection", self._clear_selection)
         menu.addAction("Preview Points", self.preview_points)
         menu.addAction("Export CSV…", self.export_edge_csv)
+        menu.addAction("Export ROS CSV…", self.export_ros_csv)
         menu.exec(global_pos)
 
     # -- views ----------------------------------------------------------
@@ -2884,6 +2885,38 @@ class MainWindow(QMainWindow):
             f"to:\n{result['csv']}\n\n"
             "Columns: edge_id, point_index, distance_mm, x_mm, y_mm, z_mm, "
             "tangent_x, tangent_y, tangent_z")
+
+    def export_ros_csv(self):
+        """Export the selected edges in the ROS move_csv_path CSV format.
+
+        Same points as Export CSV, but with the columns and integer
+        Edge_IDs that `move_csv_path` in WeldOS-ROS2 expects, so the
+        file can be traced by the robot without any conversion step.
+        """
+        if not self.selected_edges:
+            QMessageBox.information(self, "Nothing to export",
+                                    "Select one or more edges first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export ROS CSV", "data/exports/ros_path.csv",
+            "CSV files (*.csv)")
+        if not path:
+            return
+        step = self.step_spin.value()
+        try:
+            result = export_ros_csv(self.selected_edges, path, step_mm=step)
+        except Exception as exc:
+            self._show_error("Could not export ROS CSV", exc)
+            return
+        self._log_activity(f"Exported {result['points']} ROS path points (CSV)")
+        QMessageBox.information(
+            self, "Exported",
+            f"Saved {result['points']} points from {result['edges']} edge(s)\n"
+            f"to:\n{result['csv']}\n\n"
+            "Columns: X_mm, Y_mm, Z_mm, Tx, Ty, Tz, Edge_ID\n\n"
+            "Run it on the ROS side with:\n"
+            "ros2 run ur_motion_examples move_csv_path \\\n"
+            "    --ros-args -p csv_file_path:=<this file>")
 
     def apply_move(self, dialog=None):
         if self.current_mesh is None:
