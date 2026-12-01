@@ -143,7 +143,6 @@ def test_edit_unlocks_and_save_relocks_welding(window):
     assert not window.current_spin.isEnabled()
     window.edit_button.click()
     assert window.current_spin.isEnabled()
-    assert window.weave_check.isEnabled()
     window.current_spin.setValue(200.0)
     window.save_button.click()
     assert window._panel_locked is True

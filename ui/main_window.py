@@ -67,7 +67,8 @@ from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-    QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QStackedWidget,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+    QSplitter, QStackedWidget,
     QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -91,10 +92,10 @@ from robot.kinematics import can_reach
 from robot.trajectory import generate_job_moves, job_totals
 from robot.ur12e import UR12e
 from ui.icons import (
-    BUTTON_ICON_SIZE, ICON_ON_PRIMARY, RIBBON_ICON_SIZE, SMALL_ICON_SIZE,
-    TAB_ICON_SIZE, TRANSPORT_ICON_SIZE, icon, icon_for, icon_qsize,
+    BUTTON_ICON_SIZE, ICON_ON_PRIMARY, SMALL_ICON_SIZE, TAB_ICON_SIZE,
+    TRANSPORT_ICON_SIZE, icon, icon_for, icon_qsize,
 )
-from ui.theme import WELDOS_QSS
+from ui.theme import VIEWPORT_BG, WELDOS_QSS
 from ui.timeline import TimelineWidget, format_time
 from ui.projects_screen import ProjectsScreen
 from ui.robot_library_screen import RobotLibraryScreen
@@ -289,12 +290,12 @@ class MainWindow(QMainWindow):
         _logo_png = Path(__file__).resolve().parent / "icons" / "weldos.png"
         if _logo_png.is_file():
             logo.setPixmap(QPixmap(str(_logo_png)).scaled(
-                28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         else:  # pragma: no cover - bundled icon missing
             logo.setText("W")
-        logo.setProperty("logoTile", True)
+            logo.setProperty("logoTile", True)
         layout.addWidget(logo)
-        name = QLabel("WELDOS")
+        name = QLabel("WeldOS")
         name.setProperty("appName", True)
         layout.addWidget(name)
         self.menu_bar = self._build_menu_bar(bar)
@@ -583,7 +584,9 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._build_browser())
         splitter.addWidget(self._build_viewport())
         splitter.addWidget(self._build_right_panel())
-        splitter.setSizes([240, 780, 320])
+        splitter.setCollapsible(0, False)
+        splitter.widget(0).setMinimumWidth(170)
+        splitter.setSizes([210, 800, 320])
         # The workspace area must keep a usable height: the bottom
         # timeline panel is capped (see _build_timeline_panel), so
         # expanding it cannot squeeze Browser / viewport / right
@@ -605,10 +608,8 @@ class MainWindow(QMainWindow):
         for name in WORKSPACE_TABS:
             btn = QPushButton(name)
             btn.setIcon(icon_for(name))
-            btn.setIconSize(icon_qsize(TAB_ICON_SIZE))
-            # 28 px icon + 8 px QSS padding top/bottom: floor the
-            # height so the icon is never clipped.
-            btn.setMinimumHeight(44)
+            btn.setIconSize(icon_qsize(SMALL_ICON_SIZE))
+            btn.setMinimumHeight(36)
             btn.setProperty("screenTab", True)
             btn.setCheckable(True)
             group.addButton(btn)
@@ -617,17 +618,6 @@ class MainWindow(QMainWindow):
                 lambda _checked, n=name: self._on_workspace_tab(n))
             layout.addWidget(btn)
         layout.addStretch()
-        flow_btn = QPushButton("Workflow screens")
-        flow_btn.setIcon(icon("chevron-down"))
-        flow_btn.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
-        flow_btn.setMinimumHeight(40)
-        flow_btn.setToolTip("Open the 8-step workflow wizard")
-        menu = QMenu(flow_btn)
-        for i, step in enumerate(FLOW_STEPS):
-            menu.addAction(f"{i + 1}. {step}",
-                           lambda _c, s=i: self.show_flow(s))
-        flow_btn.setMenu(menu)
-        layout.addWidget(flow_btn)
         badge = QLabel("CELL 02 · UR12E")
         badge.setProperty("cellBadge", True)
         layout.addWidget(badge)
@@ -670,11 +660,8 @@ class MainWindow(QMainWindow):
         label = text.split("\n")[-1].strip()
         btn = QPushButton(label)
         btn.setIcon(icon_for(label))
-        btn.setIconSize(icon_qsize(RIBBON_ICON_SIZE))
-        # 32 px icon: floor the height well above icon + QSS
-        # padding so icon + label fit without clipping. (The icon
-        # sits left of the label — QPushButton default — not above it.)
-        btn.setMinimumHeight(64)
+        btn.setIconSize(icon_qsize(SMALL_ICON_SIZE))
+        btn.setMinimumHeight(32)
         btn.setProperty("ribbonButton", True)
         if checkable:
             btn.setCheckable(True)
@@ -687,6 +674,7 @@ class MainWindow(QMainWindow):
     def _ribbon_group(self, title, buttons):
         frame = QFrame()
         frame.setProperty("ribbonGroup", True)
+        frame.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(4, 4, 4, 2)
         layout.setSpacing(2)
@@ -698,7 +686,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(row)
         label = QLabel(title)
         label.setProperty("ribbonGroupLabel", True)
-        label.setAlignment(Qt.AlignCenter)
+        label.setAlignment(Qt.AlignLeft)
         layout.addWidget(label)
         return frame
 
@@ -733,9 +721,6 @@ class MainWindow(QMainWindow):
         self.measure_button = self._ribbon_button(
             "Measure", self._set_measure_mode,
             checkable=True, checked=False)
-        self.trajectory_button = self._ribbon_button(
-            "Trajectory", self._toggle_trajectory_layer,
-            checkable=True, checked=True)
         self.ribbon_stack.addWidget(self._ribbon_page([
             ("Import", [
                 self._ribbon_button("Import CAD", self.open_cad),
@@ -760,7 +745,6 @@ class MainWindow(QMainWindow):
             ]),
             ("Inspect", [
                 self.measure_button,
-                self._ribbon_button("Material", lambda: self.right_tabs.setCurrentIndex(1)),
             ]),
         ]))
         # No Geometry tab (removed 2026-11-10, feedback fix): its
@@ -771,14 +755,6 @@ class MainWindow(QMainWindow):
             ("Generate", [
                 self._ribbon_button("Generate Path", self.generate_path),
                 self._ribbon_button("Sequence", lambda: self.show_flow(4)),
-            ]),
-            ("Torch", [
-                self._ribbon_button("Torch Angle", lambda: self.right_tabs.setCurrentIndex(1)),
-                self._ribbon_button("Lead In/Out", lambda: self.show_flow(4)),
-                self._ribbon_button("Weave", lambda: self.right_tabs.setCurrentIndex(1)),
-            ]),
-            ("Display", [
-                self.trajectory_button,
             ]),
         ]))
         self.ribbon_stack.addWidget(self._ribbon_page([
@@ -805,7 +781,6 @@ class MainWindow(QMainWindow):
             ]),
             ("Process", [
                 self._ribbon_button("Weld Parameters", lambda: self.right_tabs.setCurrentIndex(1)),
-                self._part2_btn("Jog", "Jog Robot"),
             ]),
             ("Output", [
                 self._part2_btn("Deploy", "Deploy to Robot"),
@@ -974,8 +949,6 @@ class MainWindow(QMainWindow):
         if on is None:
             on = not self._trajectory_on
         self._trajectory_on = bool(on)
-        if hasattr(self, "trajectory_button"):
-            self.trajectory_button.setChecked(self._trajectory_on)
         if hasattr(self, "traj_chip"):
             self.traj_chip.setChecked(self._trajectory_on)
         if hasattr(self, "_show_traj_action"):
@@ -1011,7 +984,7 @@ class MainWindow(QMainWindow):
     def _build_browser(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        label = QLabel("BROWSER")
+        label = QLabel("Model browser")
         label.setProperty("heading", True)
         layout.addWidget(label)
         search = QLineEdit()
@@ -1199,7 +1172,7 @@ class MainWindow(QMainWindow):
         self.seam_chip = QLabel("No seam selected")
         self.seam_chip.setProperty("seamChip", True)
         top_row.addWidget(self.seam_chip)
-        self.sim_badge = QLabel("SIMULATING")
+        self.sim_badge = QLabel("Simulating")
         self.sim_badge.setProperty("badgeOrange", True)
         self.sim_badge.setVisible(False)
         top_row.addWidget(self.sim_badge)
@@ -1271,13 +1244,16 @@ class MainWindow(QMainWindow):
                 super().leaveEvent(event)
 
         self.plotter = _ViewportInteractor(self)
-        self.plotter.set_background("#1a1d21")
+        self.plotter.set_background(VIEWPORT_BG)
         self.plotter.setMouseTracking(True)
         self.plotter.installEventFilter(self)
-        self.plotter.add_text("Import a CAD model to begin\n"
-                              "Or: Load Sample (two plates, 200 mm joint)",
-                              position="upper_left", font_size=10)
+        self._show_viewport_empty_state()
         layout.addWidget(self.plotter, stretch=1)
+        self.collision_notice = QLabel()
+        self.collision_notice.setProperty("collisionNotice", True)
+        self.collision_notice.setWordWrap(True)
+        self.collision_notice.hide()
+        layout.addWidget(self.collision_notice)
         # Layer chips, like the design's viewport bottom row.
         chips = QHBoxLayout()
         chips.setContentsMargins(4, 4, 4, 4)
@@ -1287,15 +1263,6 @@ class MainWindow(QMainWindow):
         self.traj_chip = self._layer_chip("Trajectories", True, self._toggle_trajectory_layer)
         self.labels_chip = self._layer_chip("Labels", True, self._toggle_labels)
         for chip in (self.workpiece_chip, self.seams_chip, self.traj_chip, self.labels_chip):
-            chips.addWidget(chip)
-        for text in ("Fixtures", "Robot", "Collisions"):
-            chip = QPushButton(text)
-            chip.setIcon(icon_for(text))
-            chip.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
-            chip.setMinimumHeight(34)
-            chip.setProperty("layerChip", True)
-            chip.setEnabled(False)
-            chip.setToolTip(f"{text} — Part 2")
             chips.addWidget(chip)
         chips.addStretch()
         layout.addLayout(chips)
@@ -1313,11 +1280,15 @@ class MainWindow(QMainWindow):
         layout.addLayout(bottom_row)
         return panel
 
+    def _show_viewport_empty_state(self):
+        self.plotter.add_text("Import CAD to begin", name="empty-state",
+                              position="upper_left", font_size=10, color="#aab8c6")
+
     def _layer_chip(self, text, checked, slot):
         chip = QPushButton(text)
         chip.setIcon(icon_for(text))
-        chip.setIconSize(icon_qsize(BUTTON_ICON_SIZE))
-        chip.setMinimumHeight(34)
+        chip.setIconSize(icon_qsize(SMALL_ICON_SIZE))
+        chip.setMinimumHeight(28)
         chip.setProperty("layerChip", True)
         chip.setCheckable(True)
         chip.setChecked(checked)
@@ -1338,7 +1309,9 @@ class MainWindow(QMainWindow):
             conf = f" · {edge.confidence}%" if edge.confidence is not None else ""
             lines.append(f"{self._weld_id_for(edge)} — {edge.id} · "
                          f"{edge.length_mm:.0f} mm{conf}")
-        self.labels_overlay.setText("  ".join(lines))
+        summary = lines[0] if len(lines) == 1 else f"{len(lines)} selected weld seams"
+        self.labels_overlay.setText(summary)
+        self.labels_overlay.setToolTip("\n".join(lines))
         self.labels_overlay.setVisible(True)
 
     def _refresh_seam_chip(self):
@@ -1507,12 +1480,12 @@ class MainWindow(QMainWindow):
         self.seam_header = QLabel("No seam selected")
         self.seam_header.setProperty("heading", True)
         layout.addWidget(self.seam_header)
-        layout.addWidget(QLabel("IDENTITY"))
+        layout.addWidget(self._panel_heading("Identity"))
         self.seam_name_edit = QLineEdit()
         self.seam_name_edit.setPlaceholderText("W-01_Edge-01")
         self.seam_name_edit.editingFinished.connect(self._save_seam_name)
         layout.addWidget(self.seam_name_edit)
-        layout.addWidget(QLabel("GEOMETRY"))
+        layout.addWidget(self._panel_heading("Geometry"))
         self.seam_type_box = QComboBox()
         self.seam_type_box.addItems(SEAM_TYPES)
         self.seam_type_box.currentTextChanged.connect(self._save_seam_type)
@@ -1526,7 +1499,7 @@ class MainWindow(QMainWindow):
         self.leg_spin.setSuffix(" mm leg")
         self.leg_spin.valueChanged.connect(self._save_leg_size)
         layout.addWidget(self.leg_spin)
-        layout.addWidget(QLabel("DETECTION"))
+        layout.addWidget(self._panel_heading("Detection"))
         self.confidence_bar = QProgressBar()
         self.confidence_bar.setRange(0, 100)
         self.confidence_bar.setFormat("%v% confidence")
@@ -1550,7 +1523,7 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(deploy_btn)
         layout.addLayout(btn_row)
         # All edges — the checkable list (kept from the old UI).
-        layout.addWidget(QLabel("ALL EDGES"))
+        layout.addWidget(self._panel_heading("All edges"))
         self.edge_list = QListWidget()
         self.edge_list.itemClicked.connect(self._on_edge_list_clicked)
         self.edge_list.itemChanged.connect(self._on_edge_list_changed)
@@ -1599,13 +1572,19 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return tab
 
+    @staticmethod
+    def _panel_heading(title: str) -> QLabel:
+        label = QLabel(title)
+        label.setProperty("sectionHead", True)
+        return label
+
     def _build_welding_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         self.welding_applies_label = QLabel("Applies to: —")
         self.welding_applies_label.setProperty("heading", True)
         layout.addWidget(self.welding_applies_label)
-        layout.addWidget(QLabel("PROCESS"))
+        layout.addWidget(self._panel_heading("Process"))
         self.method_box = QComboBox()
         self.method_box.addItems(["MIG/MAG", "Pulse MIG", "TIG", "Flux-cored"])
         self.method_box.currentTextChanged.connect(self._refresh_weld_estimates)
@@ -1617,7 +1596,7 @@ class MainWindow(QMainWindow):
         self.gas_box = QComboBox()
         self.gas_box.addItems(["Ar 82 / CO2 18", "Ar 98 / CO2 2", "CO2 100"])
         layout.addWidget(self.gas_box)
-        layout.addWidget(QLabel("ELECTRICAL"))
+        layout.addWidget(self._panel_heading("Electrical"))
         self.process_box = QComboBox()
         self.process_box.addItems(["MIG", "TIG"])
         self.process_box.currentTextChanged.connect(self._sync_method_box)
@@ -1641,7 +1620,7 @@ class MainWindow(QMainWindow):
         for name, spin in (("Current", self.current_spin), ("Voltage", self.voltage_spin),
                            ("Wire feed", self.wire_spin), ("Travel speed", self.speed_spin)):
             layout.addWidget(QLabel(name)); layout.addWidget(spin)
-        layout.addWidget(QLabel("MOTION"))
+        layout.addWidget(self._panel_heading("Motion"))
         self.work_angle_spin = QDoubleSpinBox()
         self.work_angle_spin.setRange(0, 90); self.work_angle_spin.setValue(45)
         self.work_angle_spin.setSuffix("° work angle")
@@ -1655,9 +1634,7 @@ class MainWindow(QMainWindow):
                            ("Push angle", self.push_angle_spin),
                            ("Stickout", self.stickout_spin)):
             layout.addWidget(QLabel(name)); layout.addWidget(spin)
-        self.weave_check = QCheckBox("Weave (not used in the Part 1 path preview)")
-        layout.addWidget(self.weave_check)
-        layout.addWidget(QLabel("ESTIMATE"))
+        layout.addWidget(self._panel_heading("Estimate"))
         self.estimate_label = QLabel("—")
         self.estimate_label.setWordWrap(True)
         layout.addWidget(self.estimate_label)
@@ -1674,7 +1651,7 @@ class MainWindow(QMainWindow):
         self.robot_label = QLabel("UR12e (simulated)\nNo trajectory yet.")
         self.robot_label.setWordWrap(True)
         layout.addWidget(self.robot_label)
-        layout.addWidget(QLabel("BASE PLACEMENT"))
+        layout.addWidget(self._panel_heading("Base placement"))
         self.base_x_spin = QDoubleSpinBox()
         self.base_x_spin.setRange(-1000, 1000); self.base_x_spin.setValue(0)
         self.base_x_spin.setSuffix(" mm")
@@ -1704,11 +1681,11 @@ class MainWindow(QMainWindow):
             row.addWidget(slider)
             row.addWidget(QLabel("0.0°"))
             layout.addLayout(row)
-        layout.addWidget(QLabel("TOOL"))
+        layout.addWidget(self._panel_heading("Tool"))
         tool = QLabel("TCP MIG-450 · offset 0 / 0 / 285 mm · Stickout 15 mm · Payload 4.2 kg")
         tool.setWordWrap(True)
         layout.addWidget(tool)
-        layout.addWidget(QLabel("SAFETY"))
+        layout.addWidget(self._panel_heading("Safety"))
         safety = QLabel("Speed limit 250 mm/s · Mode COLLABORATIVE")
         safety.setWordWrap(True)
         layout.addWidget(safety)
@@ -2428,6 +2405,7 @@ class MainWindow(QMainWindow):
                 self.plotter.remove_actor(f"edge-{edge.id}")
             except Exception:
                 pass
+        self.plotter.remove_actor("empty-state", render=False)
         self.plotter.add_mesh(pv_mesh, name="model", show_edges=False,
                               color=MESH_COLOR)
         for edge in self.all_edges:
@@ -2634,6 +2612,7 @@ class MainWindow(QMainWindow):
         self._trajectory_moves = []
         self.points_label.setText("0 sample points.")
         self.doc_label.setText("Untitled")
+        self._show_viewport_empty_state()
         self._refresh_edge_views()
         self._update_timeline_tracks()
         self.statusBar().showMessage(self._default_status())
@@ -2943,6 +2922,7 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             dialog.accept()
         self._refresh_edge_views()
+        self._refresh_collision_notice()
 
     def reset_move(self, dialog=None):
         for spin in (self.tx, self.ty, self.tz, self.rx, self.ry, self.rz):
@@ -3046,6 +3026,7 @@ class MainWindow(QMainWindow):
         self._draw_trajectory()
         self._update_timeline_tracks()
         self._refresh_browser()
+        self._refresh_collision_notice()
         totals = job_totals(moves)
         self.robot_label.setText(
             f"UR12e (simulated)\n{len(moves)} moves, "
@@ -3063,9 +3044,36 @@ class MainWindow(QMainWindow):
                 f"arc-on {totals['arc_on_pct']}%.")
         return moves
 
+    def _refresh_collision_notice(self):
+        """Check non-weld TCP moves against the displayed CAD surface."""
+        from vtkmodules.vtkCommonCore import vtkIdList, vtkPoints
+        from vtkmodules.vtkCommonDataModel import vtkStaticCellLocator
+
+        self.collision_notice.hide()
+        if self.display_vertices is None or not self._trajectory_moves:
+            return
+        surface = vertices_faces_to_pyvista(self.display_vertices, self.display_faces)
+        locator = vtkStaticCellLocator()
+        locator.SetDataSet(surface)
+        locator.BuildLocator()
+        hits, cells = vtkPoints(), vtkIdList()
+        for move in self._trajectory_moves:
+            if move["kind"] == "weld" or move["from"] == move["to"]:
+                continue
+            start, end = np.asarray(move["from"]), np.asarray(move["to"])
+            # The torch is expected to meet the workpiece at weld endpoints.
+            offset = (end - start) * 1e-6
+            if locator.IntersectWithLine(start + offset, end - offset, 0.0, hits, cells):
+                seam, kind = move["seam_id"], move["kind"]
+                self.collision_notice.setText(
+                    f"Collision detected: torch tip contacts the workpiece during {kind} for {seam}.")
+                self.collision_notice.show()
+                return
+
     def _update_timeline_tracks(self):
         """Fill the timeline tracks from the generated moves."""
         if not self._trajectory_moves:
+            self.collision_notice.hide()
             self.timeline_widget.set_tracks([], 0.0)
             self.time_label.setText("00:00.0 / 00:00.0")
             return

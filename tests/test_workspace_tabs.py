@@ -166,9 +166,9 @@ def test_cad_ribbon_round2_removals(window):
     assert "Load Sample" not in joined
     assert "Seam Type" not in joined
     assert "Verify" not in joined
+    assert "Material" not in texts
     for kept in ("Import CAD", "Auto Detect", "Pick Edge", "Pick Face",
-                 "Select All", "Clear", "Move Model", "Measure",
-                 "Material"):
+                 "Select All", "Clear", "Move Model", "Measure"):
         assert kept in texts
 
 

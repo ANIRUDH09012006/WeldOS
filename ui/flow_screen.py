@@ -767,8 +767,6 @@ class FlowScreen(QWidget):
                 w.valueChanged.connect(self._apply_weld_params_from_flow)
         self.wp_method.currentTextChanged.connect(
             self._apply_weld_params_from_flow)
-        self.wp_weave = QCheckBox("Weave (off — not used in the Part 1 path preview)")
-        rl.addWidget(self.wp_weave)
         rl.addWidget(QLabel("Gas preflow 0.3 s · Burnback 0.15 s"))
         rl.addStretch()
         return self._three_pane(left, centre, right)

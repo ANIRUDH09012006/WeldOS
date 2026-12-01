@@ -168,7 +168,7 @@ class HomeScreen(QWidget):
         view_all.setFlat(True)
         view_all.setCursor(Qt.PointingHandCursor)
         view_all.setStyleSheet(
-            f"text-align: right; color: {ACCENT_BLUE}; border: none;")
+            f"text-align: right; color: #9cc8f1; border: none;")
         view_all.clicked.connect(
             lambda _c: self._callbacks.get("nav", lambda _n: None)("Projects"))
         heading_row.addWidget(view_all)
@@ -286,21 +286,21 @@ class HomeScreen(QWidget):
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(8)
-        head = QLabel("CELL STATUS")
+        head = QLabel("Cell status")
         head.setProperty("heading", True)
         layout.addWidget(head)
         self._cell_layout = QVBoxLayout()
         self._cell_layout.setSpacing(8)
         layout.addLayout(self._cell_layout)
         layout.addSpacing(8)
-        head = QLabel("ACTIVITY")
+        head = QLabel("Activity")
         head.setProperty("heading", True)
         layout.addWidget(head)
         self._activity_layout = QVBoxLayout()
         self._activity_layout.setSpacing(6)
         layout.addLayout(self._activity_layout)
         layout.addSpacing(8)
-        head = QLabel("LEARN")
+        head = QLabel("Learn")
         head.setProperty("heading", True)
         layout.addWidget(head)
         for topic in LEARN_TOPICS:
@@ -312,7 +312,7 @@ class HomeScreen(QWidget):
             link.setFlat(True)
             link.setCursor(Qt.PointingHandCursor)
             link.setStyleSheet(
-                f"text-align: left; color: {ACCENT_BLUE}; padding: 2px 0; "
+                f"text-align: left; color: #9cc8f1; padding: 2px 0; "
                 "border: none;")
             link.clicked.connect(
                 lambda _c, t=topic: self._callbacks.get(

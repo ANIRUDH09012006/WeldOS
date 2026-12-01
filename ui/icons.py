@@ -74,7 +74,7 @@ ACCENT_COLOR = "#0E70C0"
 # neutral grey, all chosen to stay readable on #2D2D2D / #1A1D21
 # (light, high-chroma variants — not the dark base hues). Meanings:
 #   BLUE    file / open / import / export / primary path — the brand
-#           colour family (accent #0E70C0, icon blue #60A5FA).
+#           colour family (accent #0E70C0, icon blue #8BB7EB).
 #   GREEN   confirm / apply / verify / go / play / simulate / success.
 #   ORANGE  pick / select (edges, faces, seams) and welding — matches
 #           the selected-seam orange (#F97316) family.
@@ -88,24 +88,23 @@ ACCENT_COLOR = "#0E70C0"
 #           settings — the only non-chromatic icon colour, so the
 #           colourful actions stand out.
 # ---------------------------------------------------------------------------
-ICON_BLUE = "#60A5FA"
-ICON_GREEN = "#4ADE80"
-ICON_ORANGE = "#FB923C"
-ICON_AMBER = "#FBBF24"
-ICON_PURPLE = "#C084FC"
-ICON_TEAL = "#2DD4BF"
-ICON_PINK = "#F472B6"
-ICON_RED = "#F87171"
-ICON_GREY = "#9AA0A6"
+ICON_BLUE = "#8BB7EB"
+ICON_GREEN = "#8CC8AA"
+ICON_ORANGE = "#E5A878"
+ICON_AMBER = "#D9BA82"
+ICON_PURPLE = "#A8B5D5"
+ICON_TEAL = "#88BBC1"
+ICON_PINK = "#B7AAC8"
+ICON_RED = "#E88F93"
+ICON_GREY = "#AAB6C3"
 #: White — for icons sitting on a primary blue button (background
 #: #0E70C0). A coloured icon on blue washes out (e.g. blue folder
 #: on the blue Browse button), so primary buttons always use white
 #: icons; pass ``color=ICON_ON_PRIMARY`` at those call sites.
 ICON_ON_PRIMARY = "#FFFFFF"
 
-#: Stroke width the SVGs are rendered at (Lucide ships 2; 2.5 reads
-#: better at the 24–32 px sizes, especially in colour on dark).
-STROKE_WIDTH = "2.5"
+# Use Lucide’s standard stroke for a consistent outline at every size.
+STROKE_WIDTH = "2"
 
 # ---------------------------------------------------------------------------
 # Icon size scale (2026-11-10, user feedback: "Icons are quite small,
@@ -277,6 +276,7 @@ BUTTON_ICONS: dict[str, str] = {
     "Workpiece": "box",
     "Weld seams": "hexagon",
     "Trajectories": "spline",
+    "Labels": "tag",
     "Fixtures": "package",
     "Collisions": "triangle-exclamation-point",
     "Export Robot Program": "download",
@@ -466,6 +466,7 @@ ICON_COLORS: dict[str, str] = {
     "Workpiece": ICON_ORANGE,
     "Weld seams": ICON_ORANGE,
     "Trajectories": ICON_TEAL,
+    "Labels": ICON_GREY,
     "Fixtures": ICON_AMBER,
     "Collisions": ICON_RED,
     "Export Robot Program": ICON_BLUE,
@@ -507,9 +508,7 @@ def _svg_data(name: str, color: str | None = None) -> bytes | None:
     """Raw SVG bytes for *name*, recoloured to *color* (or None if missing).
 
     With no colour given, the icon name's semantic colour is used
-    (see :data:`ICON_NAME_COLORS`). The stroke is thickened from
-    Lucide's 2 to :data:`STROKE_WIDTH` at render time so coloured
-    outlines read at 24–32 px — the bundled files stay pristine.
+    (see :data:`ICON_NAME_COLORS`). The bundled stroke width is preserved.
     The recolour replaces every baked-in ``#E8EAED`` / ``currentColor``
     occurrence, which covers the ``stroke`` and the one filled dot
     (``circle-dot``'s ``fill``).
@@ -522,7 +521,6 @@ def _svg_data(name: str, color: str | None = None) -> bytes | None:
         return None
     resolved = _resolve_color(name, color)
     data = path.read_text(encoding="utf-8")
-    data = data.replace('stroke-width="2"', f'stroke-width="{STROKE_WIDTH}"')
     if resolved != DEFAULT_COLOR:
         for old in _RECOLOURABLE:
             data = data.replace(old, resolved)
@@ -568,6 +566,12 @@ def icon(name: str, size: int = 24, color: str | None = None) -> QIcon:
         render_size = max(size, 64)
         pm = pixmap(name, render_size, resolved)
         result = QIcon(pm) if not pm.isNull() else QIcon()
+        if not pm.isNull():
+            disabled = pixmap(name, render_size, "#74808E")
+            result.addPixmap(disabled, QIcon.Mode.Disabled)
+            if resolved != ICON_ON_PRIMARY:
+                selected = pixmap(name, render_size, "#D2E7FF")
+                result.addPixmap(selected, QIcon.Mode.Normal, QIcon.State.On)
         _cache[key] = result
     return _cache[key]
 

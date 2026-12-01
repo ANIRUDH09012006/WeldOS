@@ -73,8 +73,8 @@ def test_no_emoji_or_glyph_icons_in_ui_code():
 
 def test_button_icon_mapping_points_at_bundled_files():
     # No stale entries: Geometry / Optimization tabs and the removed
-    # Labels / Align / Section buttons must not be mapped any more.
-    for stale in ("Geometry", "Optimization", "Labels", "Align", "Section",
+    # Align / Section buttons must not be mapped any more.
+    for stale in ("Geometry", "Optimization", "Align", "Section",
                   "Optimise Order", "Cycle Time"):
         assert stale not in BUTTON_ICONS
     assert BUTTON_ICONS["Pick Face"] == "square"
@@ -163,18 +163,18 @@ def test_icon_size_scale_is_sane():
     assert TRANSPORT_ICON_SIZE > SMALL_ICON_SIZE
 
 
-def test_ribbon_buttons_use_big_icons(window):
+def test_ribbon_buttons_use_compact_icons(window):
     for page_index in range(window.ribbon_stack.count()):
         for btn in _all_buttons(window.ribbon_stack.widget(page_index)):
-            assert btn.iconSize() == icon_qsize(RIBBON_ICON_SIZE), (
+            assert btn.iconSize() == icon_qsize(SMALL_ICON_SIZE), (
                 f"ribbon button {btn.text()!r} is "
                 f"{btn.iconSize().width()}x{btn.iconSize().height()}, "
-                f"expected {RIBBON_ICON_SIZE}x{RIBBON_ICON_SIZE}")
+                f"expected {SMALL_ICON_SIZE}x{SMALL_ICON_SIZE}")
 
 
-def test_tab_bar_and_rail_use_big_icons(window):
+def test_workspace_tabs_and_rail_icon_sizes(window):
     for btn in window._workspace_tab_buttons.values():
-        assert btn.iconSize() == icon_qsize(TAB_ICON_SIZE), (
+        assert btn.iconSize() == icon_qsize(SMALL_ICON_SIZE), (
             f"workspace tab {btn.text()!r} is "
             f"{btn.iconSize().width()}x{btn.iconSize().height()}")
     for btn in window.home_screen._nav_buttons.values():
@@ -284,8 +284,7 @@ def test_no_small_icon_sizes_left_in_flow(window):
 # semantic colour from the palette in ui/icons.py — one colour per
 # meaning, reused everywhere that meaning appears. icon_for() picks
 # the label's colour; icon() / pixmap() pick the icon name's colour
-# when no colour is passed. The stroke is thickened 2 -> 2.5 px at
-# render time so coloured outlines read at 24-32 px on dark.
+# when no colour is passed. Icons use a consistent 2 px outline.
 # ---------------------------------------------------------------------------
 import re
 
@@ -346,11 +345,10 @@ def test_colour_meanings_are_consistent():
     assert ICON_COLORS["Pick Face"] == ICON_ORANGE
 
 
-def test_svg_data_recolours_and_thickens_stroke():
+def test_svg_data_recolours_and_preserves_stroke():
     play = _svg_data("play").decode("utf-8")
     assert ICON_GREEN in play
     assert f'stroke-width="{STROKE_WIDTH}"' in play
-    assert 'stroke-width="2"' not in play
     assert "#E8EAED" not in play  # no grey left in the recoloured SVG
     x = _svg_data("x").decode("utf-8")
     assert ICON_RED in x
