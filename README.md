@@ -58,7 +58,7 @@ cd WeldOS
 git pull
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python -m pytest tests/ -v       # 73 tests
+python -m pytest tests/ -v       # run the current full test suite
 python main.py
 ```
 

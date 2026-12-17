@@ -289,12 +289,14 @@ def extract_edges_from_step_shape(shape, step_mm: float = 2.0) -> list[Edge]:
             "or with conda: conda install -c conda-forge pythonocc-core"
         ) from exc
 
+    from cad.ocp_compat import cast_shape
+
     edges: list[Edge] = []
     explorer = TopExp_Explorer(shape, TopAbs_EDGE)
     while explorer.More():
         # Current() returns a TopoDS_Shape — cast it to TopoDS_Edge
         # or BRepAdaptor_Curve() rejects it (TypeError).
-        edge_shape = TopoDS.Edge(explorer.Current())
+        edge_shape = cast_shape(TopoDS, explorer.Current(), "Edge")
         adaptor = BRepAdaptor_Curve(edge_shape)
         first, last = adaptor.FirstParameter(), adaptor.LastParameter()
         curve_type = adaptor.GetType()
