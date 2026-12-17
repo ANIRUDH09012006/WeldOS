@@ -86,6 +86,37 @@ def test_job_runner_weld_sequence():
     assert len(robot.executed) == len(job.trajectory)
 
 
+def test_job_runner_failure_arcs_off_before_stopping_robot():
+    """A simulated motion failure shuts the arc down before stop is issued."""
+    events = []
+
+    class FailingRobot(SimulatedRobotDriver):
+        def move_to(self, point):
+            if point.kind == "weld":
+                raise RuntimeError("injected simulated motion failure")
+            super().move_to(point)
+
+        def stop(self):
+            events.append("robot_stop")
+            super().stop()
+
+    robot = FailingRobot()
+    torch = TorchController()
+    original_arc_off = torch.power_source.arc_off
+
+    def record_arc_off():
+        events.append("arc_off")
+        original_arc_off()
+
+    torch.power_source.arc_off = record_arc_off
+    result = JobRunner(robot, torch).run(_job(), dry_run=False)
+
+    assert not result.success
+    assert not torch.is_arc_on
+    assert robot.stopped
+    assert events == ["arc_off", "robot_stop"]
+
+
 def test_export_job(tmp_path):
     job = _job()
     out = export_job(job, tmp_path)

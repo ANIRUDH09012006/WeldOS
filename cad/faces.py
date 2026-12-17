@@ -351,6 +351,8 @@ def build_faces_from_step_shape(shape, edges) -> FaceSet:
             "or with conda: conda install -c conda-forge pythonocc-core"
         ) from exc
 
+    from cad.ocp_compat import cast_shape
+
     # Lookup: same keys cad/edges.py uses to dedupe STEP edges, so
     # an OCP edge finds its Edge object exactly. Multi-point
     # (curved) keys are stored in both directions — a face can
@@ -363,7 +365,7 @@ def build_faces_from_step_shape(shape, edges) -> FaceSet:
     faces: list[Face] = []
     explorer = TopExp_Explorer(shape, TopAbs_FACE)
     while explorer.More():
-        face_shape = TopoDS.Face(explorer.Current())
+        face_shape = cast_shape(TopoDS, explorer.Current(), "Face")
         props = GProp_GProps()
         BRepGProp.SurfaceProperties_s(face_shape, props)
         com = props.CentreOfMass()
@@ -375,7 +377,7 @@ def build_faces_from_step_shape(shape, edges) -> FaceSet:
         edge_ids: set[str] = set()
         edge_explorer = TopExp_Explorer(face_shape, TopAbs_EDGE)
         while edge_explorer.More():
-            edge_shape = TopoDS.Edge(edge_explorer.Current())
+            edge_shape = cast_shape(TopoDS, edge_explorer.Current(), "Edge")
             key = _ocp_edge_key(edge_shape, GeomAbs_Line, GeomAbs_Circle)
             edge = by_key.get(key)
             if edge is not None:

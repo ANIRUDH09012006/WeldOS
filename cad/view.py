@@ -167,6 +167,8 @@ def step_shape_to_vertices_faces(shape, deflection: float = 0.5):
 
     BRepMesh_IncrementalMesh(shape, deflection, False, 0.2, True)
     vertices: list = []
+    from cad.ocp_compat import cast_shape
+
     faces: list = []
     vertex_index: dict = {}
 
@@ -179,7 +181,7 @@ def step_shape_to_vertices_faces(shape, deflection: float = 0.5):
 
     explorer = TopExp_Explorer(shape, TopAbs_FACE)
     while explorer.More():
-        face = TopoDS.Face(explorer.Current())
+        face = cast_shape(TopoDS, explorer.Current(), "Face")
         location = TopLoc_Location()
         triangulation = BRep_Tool.Triangulation_s(face, location)
         if triangulation is not None:
